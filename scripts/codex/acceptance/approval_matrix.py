@@ -11,7 +11,11 @@ import httpx
 
 from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
 from src.domain.codex.agent_command_policy import calculate_agent_request_digest
-from scripts.codex.verify_compatibility_release import implementation_digest
+from scripts.codex.verify_compatibility_release import (
+    implementation_digest,
+    binary_evidence,
+    ACCEPTANCE_SCENARIO_VERSION,
+)
 
 
 async def run_approval_matrix(
@@ -28,6 +32,9 @@ async def run_approval_matrix(
     client = channel._supervisor.handle.client
     report["cli_version"] = channel._supervisor.handle.codex_version
     report["implementation_digest"] = implementation_digest()
+    report["binary_provenance"] = binary_evidence(channel._settings.agent.codex_binary)
+    report["scenario_version"] = ACCEPTANCE_SCENARIO_VERSION
+    report["uncovered"] = ["Browser UI", "Public deployed network"]
     report["schema_digest"] = channel._supervisor.handle.schema_digest
     report["environment"] = (
         "Windows; real CLI, product actor, TLS/WSS, approval HTTP API; isolated workspace"
@@ -37,7 +44,14 @@ async def run_approval_matrix(
     report["model"] = model
     if previous_report and all(
         previous_report.get(key) == report.get(key)
-        for key in ("cli_version", "implementation_digest", "schema_digest", "model")
+        for key in (
+            "cli_version",
+            "implementation_digest",
+            "schema_digest",
+            "model",
+            "binary_provenance",
+            "scenario_version",
+        )
     ):
         report["scenarios"] = [
             item for item in previous_report.get("scenarios", []) if item.get("passed") is True

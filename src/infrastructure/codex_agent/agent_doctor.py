@@ -23,6 +23,10 @@ from src.core.codex_contract.agent_runtime_health_contract import (
 from src.core.codex_contract.app_server_jsonrpc_contract import AppServerRpcError
 from src.core.codex_contract.connection_session_contract import CodexConnectionProtocolVersion
 from src.core.http_contract.outbound_http_client_contract import AsyncHttpClientDetail
+from src.domain.codex.codex_compatibility_policy import (
+    CodexCompatibilityDecision,
+    CodexConnectionCompatibilityTuple,
+)
 from src.infrastructure.codex_agent.agent_configuration import (
     CodexHostAgentSettings,
 )
@@ -33,8 +37,8 @@ from src.infrastructure.codex_agent.agent_secret_store import (
     AgentSecretNotFoundError,
     AgentSecretStorePort,
 )
-from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
 from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
+from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
 from src.infrastructure.codex_agent.app_server_process_supervisor import (
     AppServerProcessSupervisor,
     CodexProcessSupport,
@@ -103,9 +107,7 @@ class AgentDoctor:
         try:
             supervisor = AppServerProcessSupervisor(
                 codex_binary=self._settings.agent.codex_binary,
-                allowed_versions=[self._settings.protocol.expected_codex_version],
                 max_line_bytes=self._settings.agent.max_app_server_line_bytes,
-                allow_experimental_api=self._settings.protocol.allow_experimental_api,
                 notification_handler=ignore,
                 request_handler=ignore,
                 warning_handler=ignore,
@@ -114,6 +116,25 @@ class AgentDoctor:
             try:
                 handle = await supervisor.start()
                 self._observed_schema_digest = handle.schema_digest
+                compatibility = AppServerManifestRegistry().evaluate_runtime(
+                    CodexConnectionCompatibilityTuple(
+                        codex_version=handle.codex_version,
+                        agent_protocol_version=self._settings.protocol.agent_schema_version.value,
+                        app_server_schema_digest=handle.schema_digest,
+                        capabilities=frozenset(
+                            item.code for item in handle.profile.detail.capabilities
+                        )
+                        if handle.profile
+                        else frozenset(),
+                    )
+                )
+                if compatibility.decision != CodexCompatibilityDecision.COMPATIBLE:
+                    return AgentDoctorCheck(
+                        name="app_server",
+                        state=AgentDoctorCheckState.BLOCKED,
+                        reason_code=compatibility.reason.value,
+                        detail="CLI 已初始化，但执行协议未通过审核；仅可管理设备和查看已有数据。",
+                    )
                 if health_only:
                     return AgentDoctorCheck(
                         name="app_server",

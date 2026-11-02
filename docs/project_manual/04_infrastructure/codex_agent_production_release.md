@@ -153,7 +153,7 @@ PowerShell 7 生成单行 Base64：
 signed_build_run_id: 上一步成功的 Signed Build run ID
 version: 与 signed build 和 TUF metadata 完全一致
 public_origin: https://<public-host>[:port]
-expected_codex_version: 0.145.0
+expected_codex_version: 留空读取 release.json；可显式指定已审核精确版本
 release_repository: 1nuo123/codex-remote-agent-releases
 release_repository_branch: master
 release_base_url: https://raw.githubusercontent.com/1nuo123/codex-remote-agent-releases/master
@@ -170,7 +170,7 @@ website_url: <public_origin>
 
 四个入口必须使用同一主机和端口；任一路径或 origin 不匹配时，Bootstrap 校验会在构建 MSI 前终止发布。
 
-`expected_codex_version` 仅选择 bootstrap 参考档案。schema digest 由工作流从该版本已批准的 manifest 自动读取，不再提供手填输入；Agent 运行时独立识别本机 CLI 并选择已验证档案。Signed Build 会先核对随源码提交的三版本 CLI 与审批验收证据。
+`expected_codex_version` 仅选择 bootstrap 参考档案，留空由 Registry 读取 `protocol/codex_app_server/release.json` 的推荐版本；显式覆盖同样必须是已审核的精确档案。摘要由 bootstrap 生成器经 Registry 读取并校验；Agent 运行时独立观测实际 CLI，再选择审核档案。Signed Build 与内部/开发构建会先执行兼容发布门，对每个 approved 版本核对真实 CLI 和八项产品审批证据。此次支持目标为 `0.145.0`、`0.162.0`、`0.163.0`、`0.166.0`；不自动承诺中间版本。items_page 还必须覆盖真实 item 分页、无 timeline 缓存命中的产品读取器、正文及游标失效。完整维护路径见 [协议维护](../../../protocol/codex_app_server/README.md)。
 
 工作流按顺序执行：
 
@@ -328,6 +328,10 @@ uv run pytest -q test/unit_test/test_codex_agent_internal_release_manifest_unit.
 5. 使用无管理员权限的干净 Windows 普通用户账号，从生产下载页确认警告后下载并核验 SHA-256，安装 MSI，完成该用户自己的设备授权。随后验证上线、添加工作区、发送/接收消息、审批、暂停和重启；每个操作均以该用户自己的 Codex 权限运行。
 
 任何一步失败时关闭 `NUXT_PUBLIC_CODEX_FEATURE_ENABLED`，保留旧的已验证版本，不复用或覆盖已发布版本号。内部通道没有自动更新，因此修复版本必须由使用者重新下载、核验并执行 MSI 升级；正式签名/TUF 发布完成后再切换到第 1 至第 5 节的正式通道。
+
+CLI `0.166.0` 升级沿用此内部通道。先使控制面兼容实现与四版审核档案生效，再以包含同一档案的 Agent 完成小范围覆盖安装，核对 host、key、工作区和状态保留及正常任务闭环，最后同步网站下载清单。仅源码目录更新不证明双端实际加载；尚未发布资产时保持旧清单的 URL、版本和摘要一致。本轮 `0.1.48` 产物与证据见 [升级交付索引](../../../artifacts/codex-connection/upgrade-0.166.0/README.md)，其中明确记录尚未部署和安装的部分。
+
+内部 MSI 的版本策略拒绝直接降级，普通卸载会清理绑定及状态；不得以卸载旧设备再重绑来冒充无损回滚。恢复已知正常实现应使用未占用的更高版本号制作恢复包，通过覆盖升级保留状态，验收仍按该包实际兼容代码执行。还需为旧实现指定其已审核的 CLI 明确路径，不能假定回退 Agent 就会同时回退全局 CLI。现有 `0.1.47 + 0.163.0` 隔离组合证据不替代已绑定设备的实际回滚验证。
 
 发布前准备配置（以下为 0.1.38；命令验证本地 MSI 摘要，不表示远端已经发布）：
 

@@ -172,6 +172,9 @@ class AppServerSchemaSnapshotDetail(BaseModel):
     generated_at: datetime
     target_platform: str = Field(min_length=1, max_length=128)
     generator_commands: tuple[str, ...] = Field(min_length=1)
+    generator_binary_path: str | None = Field(default=None, min_length=1, max_length=4096)
+    generator_binary_sha256: str | None = Field(default=None, pattern=SHA256_HEX_PATTERN)
+    generator_binary_source: str | None = Field(default=None, min_length=1, max_length=1024)
     json_schema_file_count: int = Field(gt=0)
     json_schema_bundle_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
     typescript_file_count: int = Field(ge=0)
@@ -204,6 +207,17 @@ class AppServerSchemaSnapshotDetail(BaseModel):
             set(self.supported_agent_protocol_versions)
         ):
             raise ValueError("schema manifest Agent protocol 版本不允许重复。")
+        required_history_methods = {AppServerMethodName.THREAD_READ}
+        if self.history_strategy in {"turns_page", "items_page"}:
+            required_history_methods.add(AppServerMethodName.THREAD_TURNS_LIST)
+            if not self.allow_experimental_api:
+                raise ValueError("分页历史策略必须启用已审核的 experimental API。")
+        if self.history_strategy == "items_page":
+            required_history_methods.add(AppServerMethodName.THREAD_ITEMS_LIST)
+        if not required_history_methods.issubset(method_names):
+            raise ValueError("schema manifest 历史策略缺少所需方法。")
+        if AppServerCapabilityCode.THREAD_READ not in capability_codes:
+            raise ValueError("schema manifest 历史策略缺少 thread.read capability。")
         return self
 
 

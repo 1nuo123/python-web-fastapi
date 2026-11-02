@@ -24,6 +24,7 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentThreadMetadataChangedEventDetail,
     AgentTurnChangedEventDetail,
 )
+from src.core.codex_contract.app_server_jsonrpc_contract import AppServerErrorKind
 from src.core.codex_contract.app_server_product_contract import (
     AppServerAgentMessageItem,
     AppServerCommandItem,
@@ -298,7 +299,11 @@ class CodexProtocolMapper:
                 {"reason": "agent_event_buffer_overflow"},
             )
         if isinstance(detail, AgentProtocolWarningEventDetail):
-            return self._warning(event, f"Agent协议告警：{detail.reason_code}")
+            try:
+                message = AppServerErrorKind(detail.reason_code).description
+            except ValueError:
+                message = f"Agent协议告警：{detail.reason_code}"
+            return self._warning(event, message)
         if isinstance(detail, AgentThreadChangedEventDetail):
             thread = detail.thread
             return self._event(

@@ -3,11 +3,52 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Protocol, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 JsonRpcId: TypeAlias = int | str
+
+
+class AppServerErrorKind(StrEnum):
+    """需要产品保留、且不能被当作普通过载重试的上游错误。"""
+
+    MODEL_NOT_FOUND = "modelNotFound"
+    POLICY_CAPACITY_UNAVAILABLE = "policyCapacityUnavailable"
+    MODEL_PROVIDER_MISMATCH = "modelProviderMismatch"
+    MODEL_PROVIDER_NOT_CONFIGURED = "modelProviderNotConfigured"
+    MODEL_PROVIDER_POLICY_CONFLICT = "modelProviderPolicyConflict"
+
+    @property
+    def description(self) -> str:
+        return {
+            self.MODEL_NOT_FOUND: "所选模型不存在或不可用，请检查模型配置。",
+            self.POLICY_CAPACITY_UNAVAILABLE: "当前策略容量不可用，请检查策略或稍后重新提交。",
+            self.MODEL_PROVIDER_MISMATCH: "模型提供方与当前会话不一致，请检查会话和提供方配置。",
+            self.MODEL_PROVIDER_NOT_CONFIGURED: "所选模型提供方尚未配置。",
+            self.MODEL_PROVIDER_POLICY_CONFLICT: "模型提供方与有效策略冲突，请检查策略配置。",
+        }[self]
+
+    @classmethod
+    def from_error_data(cls, value: JsonValue) -> AppServerErrorKind | None:
+        """只识别已知分类；未知或损坏的错误保留正常失败路径。"""
+        if not isinstance(value, dict):
+            return None
+        code = value.get("codexErrorInfo")
+        if isinstance(code, str) and code in {cls.MODEL_NOT_FOUND, cls.POLICY_CAPACITY_UNAVAILABLE}:
+            return cls(code)
+        required_fields = {
+            cls.MODEL_PROVIDER_MISMATCH: ("modelProvider", "currentModelProvider"),
+            cls.MODEL_PROVIDER_NOT_CONFIGURED: ("modelProvider",),
+            cls.MODEL_PROVIDER_POLICY_CONFLICT: ("modelProvider", "requiredModelProvider"),
+        }
+        kind = value.get("type")
+        if not isinstance(kind, str) or kind not in required_fields:
+            return None
+        if not all(isinstance(value.get(name), str) for name in required_fields[cls(kind)]):
+            return None
+        return cls(kind)
 
 
 class AppServerJsonRpcError(BaseModel):

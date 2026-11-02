@@ -15,15 +15,15 @@ from src.core.codex_contract.agent_history_window_contract import (
 )
 from src.core.codex_contract.app_server_jsonrpc_contract import AppServerRpcClientPort
 from src.core.codex_contract.app_server_product_contract import (
-    AppServerThreadReadProductResult,
     AppServerProductTimelineItem,
+    AppServerThreadReadProductResult,
 )
 from src.infrastructure.codex_agent.agent_content_reader import AgentContentReader
 from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
     AgentThreadHistoryWindowCache,
 )
-from src.infrastructure.codex_agent.app_server_protocol_adapter import AppServerProtocolAdapter
 from src.infrastructure.codex_agent.agent_timeline_store import AgentTimelineStore
+from src.infrastructure.codex_agent.app_server_protocol_adapter import AppServerProtocolAdapter
 
 
 class _Position(BaseModel):
@@ -45,6 +45,7 @@ class AgentBoundedHistoryReader:
         sanitize_source: Callable[[str, dict[str, JsonValue]], dict[str, JsonValue]],
         strategy: str,
         sanitize: Callable[[AppServerThreadReadProductResult], AppServerThreadReadProductResult],
+        source_epoch: str | None = None,
     ) -> None:
         self._timeline_store = timeline_store
         self._client = client
@@ -54,6 +55,7 @@ class AgentBoundedHistoryReader:
         self._sanitize = sanitize
         self._sanitize_source = sanitize_source
         self._adapter = AppServerProtocolAdapter()
+        self._source_epoch = source_epoch
 
     async def read(
         self,
@@ -87,7 +89,14 @@ class AgentBoundedHistoryReader:
             raise ValueError("历史源线程不匹配。")
         revision = hashlib.sha256(
             json.dumps(
-                [thread_id, thread.get("updatedAt"), thread.get("status")],
+                [
+                    thread_id,
+                    thread.get("updatedAt"),
+                    thread.get("status"),
+                    self._strategy,
+                    self._source_epoch,
+                    generation,
+                ],
                 sort_keys=True,
             ).encode()
         ).hexdigest()
@@ -102,7 +111,19 @@ class AgentBoundedHistoryReader:
             raise AgentHistoryWindowStaleError("上游分页能力已变化。")
         turns: list[JsonValue] = []
         count = 0
-        seen: set[str] = set()
+        seen: set[str] = {position.model_dump_json()}
+        seen_items: set[tuple[str, str]] = set()
+
+        def item_entries(entries: list[JsonValue], turn_id: str) -> list[JsonValue]:
+            items: list[JsonValue] = []
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get("turnId") != turn_id:
+                    raise ValueError("上游item不属于请求的turn。")
+                item = entry.get("item")
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                    raise ValueError("上游item缺少稳定身份。")
+                items.append(item)
+            return items
 
         async def restore_source_item(
             product: AppServerProductTimelineItem, params: dict[str, JsonValue]
@@ -128,8 +149,10 @@ class AgentBoundedHistoryReader:
                 if not isinstance(entries, list) or len(entries) > 1:
                     raise ValueError("正文源分页无效。")
                 raw_items = []
+                if self._strategy == "items_page":
+                    raw_items = item_entries(entries, str(source_params["turnId"]))
                 for entry in entries:
-                    if isinstance(entry, dict):
+                    if isinstance(entry, dict) and self._strategy != "items_page":
                         raw_items.extend(
                             [entry.get("item")]
                             if self._strategy == "items_page"
@@ -138,8 +161,10 @@ class AgentBoundedHistoryReader:
                 for raw in raw_items:
                     if not isinstance(raw, dict):
                         continue
+                    if raw.get("id") != product.item_id:
+                        continue
                     described = self._content.describe_item(
-                        {**self._sanitize_source(thread_id, raw), "id": product.item_id},
+                        self._sanitize_source(thread_id, raw),
                         workspace_key=workspace_key,
                         thread_id=thread_id,
                         expected_generation=generation,
@@ -222,6 +247,8 @@ class AgentBoundedHistoryReader:
             next_turn = (
                 _Position(cursor=next_cursor, strategy=self._strategy) if next_cursor else None
             )
+            if next_cursor is not None and next_cursor == position.cursor:
+                raise ValueError("历史turn cursor未前进。")
             if data:
                 turn = data[0]
                 if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
@@ -298,9 +325,9 @@ class AgentBoundedHistoryReader:
                             or (following is not None and not isinstance(following, str))
                         ):
                             raise ValueError("上游item分页无效。")
-                        raw_items = [
-                            entry.get("item") for entry in entries if isinstance(entry, dict)
-                        ]
+                        raw_items = item_entries(entries, turn_id)
+                        if following is not None and following == position.item_cursor:
+                            raise ValueError("历史item cursor未前进。")
                         after = (
                             _Position(
                                 cursor=position.cursor,
@@ -349,6 +376,10 @@ class AgentBoundedHistoryReader:
                         raw_item = raw_items[index]
                         if not isinstance(raw_item, dict):
                             raise ValueError("上游item无效。")
+                        identity = (turn_id, str(raw_item.get("id")))
+                        if identity in seen_items:
+                            raise ValueError("历史item分页包含重复身份。")
+                        seen_items.add(identity)
                         if not request.item_ids or raw_item.get("id") in request.item_ids:
                             item = self._content.describe_item(
                                 self._sanitize_source(thread_id, raw_item),

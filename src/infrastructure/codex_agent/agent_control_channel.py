@@ -54,6 +54,8 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentApprovalDisplaySummary,
     AgentApprovalOpenedEventDetail,
     AgentApprovalResolvedEventDetail,
+    AgentBoundedHelloAckV2Detail,
+    AgentBoundedHelloV2Detail,
     AgentCommandAckV2Detail,
     AgentCommandResultPayload,
     AgentCommandResultReference,
@@ -70,8 +72,6 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentHeartbeatV2Detail,
     AgentHelloAckV2Detail,
     AgentHelloV2Detail,
-    AgentBoundedHelloV2Detail,
-    AgentBoundedHelloAckV2Detail,
     AgentItemChangedEventDetail,
     AgentItemDeltaEventDetail,
     AgentPendingApprovalSnapshot,
@@ -118,8 +118,8 @@ from src.core.codex_contract.approval_contract import (
     CodexApprovalRiskLevel,
 )
 from src.core.codex_contract.connection_session_contract import (
-    CODEX_HISTORY_WINDOW_SUBPROTOCOL,
     CODEX_BOUNDED_CONTENT_SUBPROTOCOL,
+    CODEX_HISTORY_WINDOW_SUBPROTOCOL,
     CODEX_LEASE_CONTINUITY_SUBPROTOCOL,
     CodexConnectionEnd,
     CodexConnectionEndKind,
@@ -142,6 +142,10 @@ from src.domain.codex.agent_command_policy import (
     AgentCommandPolicy,
     read_upstream_identifiers,
 )
+from src.domain.codex.codex_compatibility_policy import (
+    CodexCompatibilityDecision,
+    CodexConnectionCompatibilityTuple,
+)
 from src.infrastructure.codex.agent_protocol_codec import (
     AgentCommandV2Mapper,
     AgentProtocolCodecRegistry,
@@ -152,9 +156,6 @@ from src.infrastructure.codex.codex_connection_session import (
     CodexDuplexConnectionSession,
 )
 from src.infrastructure.codex_agent.agent_command_executor import AgentCommandExecutor
-from src.infrastructure.codex_agent.agent_content_query_handler import AgentContentQueryHandler
-from src.infrastructure.codex_agent.agent_query_scheduler import AgentQueryScheduler
-from src.infrastructure.codex_agent.agent_content_reader import AgentContentReader
 from src.infrastructure.codex_agent.agent_command_journal import AgentCommandJournal
 from src.infrastructure.codex_agent.agent_configuration import (
     CodexHostAgentSettings,
@@ -163,6 +164,8 @@ from src.infrastructure.codex_agent.agent_connection_policy import (
     AgentControlConnectionPolicy,
     AgentExecutionStopReason,
 )
+from src.infrastructure.codex_agent.agent_content_query_handler import AgentContentQueryHandler
+from src.infrastructure.codex_agent.agent_content_reader import AgentContentReader
 from src.infrastructure.codex_agent.agent_event_batcher import AgentEventBatcher
 from src.infrastructure.codex_agent.agent_event_replay_buffer import (
     AgentBufferedEvent,
@@ -171,6 +174,7 @@ from src.infrastructure.codex_agent.agent_event_replay_buffer import (
 from src.infrastructure.codex_agent.agent_execution_lease import AgentExecutionLease
 from src.infrastructure.codex_agent.agent_execution_root_store import AgentExecutionRootStore
 from src.infrastructure.codex_agent.agent_network_policy import AgentNetworkPolicy
+from src.infrastructure.codex_agent.agent_query_scheduler import AgentQueryScheduler
 from src.infrastructure.codex_agent.agent_runtime_status_store import AgentRuntimeStatusStore
 from src.infrastructure.codex_agent.agent_secret_store import AgentSecretStorePort
 from src.infrastructure.codex_agent.agent_snapshot_builder import AgentSnapshotBuilder
@@ -183,6 +187,7 @@ from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
 from src.infrastructure.codex_agent.agent_timeline_store import AgentTimelineStore
 from src.infrastructure.codex_agent.agent_workspace_registry import AgentWorkspaceRegistry
 from src.infrastructure.codex_agent.app_server_jsonrpc_client import AppServerProtocolWarning
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
 from src.infrastructure.codex_agent.app_server_process_supervisor import (
     AppServerProcessHandle,
@@ -370,9 +375,7 @@ class AgentControlChannel:
         self._app_server_protocol_adapter = AppServerProtocolAdapter()
         self._supervisor = AppServerProcessSupervisor(
             codex_binary=settings.agent.codex_binary,
-            allowed_versions=[settings.protocol.expected_codex_version],
             max_line_bytes=settings.agent.max_app_server_line_bytes,
-            allow_experimental_api=settings.protocol.allow_experimental_api,
             notification_handler=self._accept_app_server_notification,
             request_handler=self._accept_app_server_request,
             warning_handler=self._accept_protocol_warning,
@@ -553,7 +556,24 @@ class AgentControlChannel:
             if self._protocol_version != CodexConnectionProtocolVersion.V2:
                 raise
             return None
-        self._local_issue = None if handle.profile else "cli_version_unverified"
+        compatibility = AppServerManifestRegistry().evaluate_runtime(
+            CodexConnectionCompatibilityTuple(
+                codex_version=handle.codex_version,
+                agent_protocol_version=self._settings.protocol.agent_schema_version.value,
+                app_server_schema_digest=handle.schema_digest,
+                capabilities=frozenset(item.code for item in handle.profile.detail.capabilities)
+                if handle.profile
+                else frozenset(),
+            )
+        )
+        self._local_issue = (
+            None
+            if compatibility.decision == CodexCompatibilityDecision.COMPATIBLE
+            else compatibility.reason.value
+        )
+        self._app_server_protocol_adapter = AppServerProtocolAdapter(
+            codex_version=handle.codex_version
+        )
         self._execution_paused = False
         return handle
 
@@ -570,6 +590,9 @@ class AgentControlChannel:
         self._execution_paused = True
         if self._supervisor.current_handle is None and not self._execution_cleanup_pending:
             return
+        # Queries have been cancelled above. Retire process-local references
+        # before the source process disappears, including failed stop paths.
+        self._history_window_cache.clear()
         self._execution_cleanup_pending = True
         self._execution_stop_reason = reason
         self._logger.warning("execution_stopping reason=%s", reason.value)
@@ -734,6 +757,10 @@ class AgentControlChannel:
         self._attempt_id = str(uuid4())
         self._connection_ready = False
         self._execution.begin_connection()
+        # The prior connection has cancelled its readers. A fresh generation
+        # invalidates old history cursors and content handles even when the
+        # App Server and execution lease survive a short disconnect.
+        self._history_window_cache.clear()
         if (
             handle is not None
             and handle.profile is not None
@@ -889,6 +916,10 @@ class AgentControlChannel:
                         preserve = True
                         raise ConnectionError("本机执行已恢复，重新握手发布能力。")
                     if refresh_task in done:
+                        # An entry replacement requires a new process and a fresh
+                        # schema audit; transport continuity must not retain it.
+                        await self._stop_execution(AgentExecutionStopReason.EXECUTION_FAILED)
+                        self._local_issue = None
                         raise ConnectionError("主机Codex入口已更新，在空闲边界重新选择兼容档案。")
                     if self._execution_paused and (process_task in done or client_task in done):
                         done, _ = await asyncio.wait(
@@ -1235,6 +1266,7 @@ class AgentControlChannel:
                 validate_workspace=self._workspace_registry.resolve_root,
                 source_epoch=self._event_epoch,
                 source_seq=self._last_event_seq,
+                app_server_instance_id=handle.instance_id,
             ).execute(command, self._active_sender, overloaded=query_overloaded)
             return
         executor = AgentCommandExecutor(
@@ -1528,7 +1560,9 @@ class AgentControlChannel:
             capabilities={
                 "thread": ["list", "read", "start", "resume"],
                 "turn": ["start", "steer", "interrupt"],
-                "experimentalApi": self._settings.protocol.allow_experimental_api,
+                "experimentalApi": bool(
+                    handle.profile and handle.profile.detail.allow_experimental_api
+                ),
             },
         )
         return self._protocol_codec.encode_v1(
@@ -1926,7 +1960,10 @@ class AgentControlChannel:
 
         try:
             await asyncio.sleep(AGENT_METADATA_REFRESH_DEBOUNCE_SECONDS)
-            result = await self._supervisor.handle.client.request(
+            handle = self._supervisor.current_handle
+            if handle is None or handle.profile is None:
+                return
+            result = await handle.client.request(
                 "thread/read",
                 {"threadId": thread_id, "includeTurns": False},
                 timeout_seconds=AGENT_METADATA_REFRESH_TIMEOUT_SECONDS,

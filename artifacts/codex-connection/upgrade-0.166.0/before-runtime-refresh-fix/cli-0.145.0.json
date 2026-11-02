@@ -1,0 +1,182 @@
+{
+  "started_at": "2026-11-02T08:48:26.627428+00:00",
+  "binary": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+  "checks": [
+    "initialize/initialized",
+    "model/list",
+    "effective config and requirements",
+    "thread/start",
+    "turn/start and real terminal events",
+    "thread/read and product history adapter",
+    "thread/turns/list",
+    "thread/resume",
+    "resume preserves effective permissions, model and provider",
+    "turn/steer and turn/interrupt terminal",
+    "real history change invalidates the prior product cursor",
+    "cache invalidation rejects the prior product cursor",
+    "real product bounded history cache miss, continuation and UTF-8 content",
+    "real App Server restart and resume reject prior source_epoch cursor",
+    "thread/delete acceptance-only history"
+  ],
+  "passed": true,
+  "implementation_digest": "1eaeff05d5a3371e8ea9f099be6191185ff6a5d5897e1017bdb31d50afa9e2de",
+  "binary_provenance": {
+    "requested": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "83751f15cb6a0a7b97df67752c001e3fe1c20e18ffbfec3ff63567296205eb6c"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "cleanup": {
+    "thread_deleted": true,
+    "process_stopped": true,
+    "request": {
+      "method": "thread/delete",
+      "thread_id": "01a19b72-2f21-72c3-9d8f-09409421f33c",
+      "operation_id": "d436a64d-e637-48f7-b779-23f556d98083"
+    }
+  },
+  "stage": "completed",
+  "version": "0.145.0",
+  "schema_digest": "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109",
+  "profile_verified": true,
+  "model": "gpt-5.6-sol",
+  "effective_permissions": {
+    "approval_policy": "untrusted",
+    "reviewer": "user",
+    "sandbox_type": "workspaceWrite",
+    "model": "gpt-5.6-sol",
+    "provider": "code4ai"
+  },
+  "thread_id": "01a19b72-2f21-72c3-9d8f-09409421f33c",
+  "workspace": "C:\\Users\\ThinkPad\\AppData\\Local\\Temp\\codex-compatibility-d9v4icog",
+  "history_diagnostics": {
+    "strategy": "turns_page",
+    "rpc_pages": [
+      {
+        "method": "thread/turns/list",
+        "turn_id": null,
+        "direction": "asc",
+        "page": 0,
+        "has_input_cursor": false,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b72-3b73-73f1-87fd-7bb47a7a4972",
+            "item_id": null
+          }
+        ]
+      },
+      {
+        "method": "thread/turns/list",
+        "turn_id": null,
+        "direction": "asc",
+        "page": 1,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b73-4303-7b82-b258-9c93883fc118",
+            "item_id": null
+          }
+        ]
+      }
+    ],
+    "product_pages": [
+      {
+        "page": 0,
+        "turn_ids": [
+          "01a19b73-4303-7b82-b258-9c93883fc118"
+        ],
+        "item_ids": [
+          "item-1"
+        ],
+        "kinds": [
+          "user_message"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 1,
+        "turn_ids": [
+          "01a19b72-3b73-73f1-87fd-7bb47a7a4972"
+        ],
+        "item_ids": [
+          "item-3"
+        ],
+        "kinds": [
+          "agent_message"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 2,
+        "turn_ids": [
+          "01a19b72-3b73-73f1-87fd-7bb47a7a4972"
+        ],
+        "item_ids": [
+          "item-2"
+        ],
+        "kinds": [
+          "agent_message"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 3,
+        "turn_ids": [
+          "01a19b72-3b73-73f1-87fd-7bb47a7a4972"
+        ],
+        "item_ids": [
+          "item-1"
+        ],
+        "kinds": [
+          "user_message"
+        ],
+        "content_bytes": [
+          9245
+        ]
+      }
+    ]
+  },
+  "history": {
+    "strategy": "turns_page",
+    "timeline_cache_hit": false,
+    "items": 4,
+    "content_bytes": 9245
+  },
+  "source_epochs": {
+    "before": "ab1fe043-cb56-4775-bc30-89bd3bc77100",
+    "after": "f430917d-6a87-4108-9b0f-4c04199c0eb8"
+  },
+  "notifications": [
+    "account/rateLimits/updated",
+    "item/agentMessage/delta",
+    "item/commandExecution/outputDelta",
+    "item/completed",
+    "item/started",
+    "mcpServer/startupStatus/updated",
+    "remoteControl/status/changed",
+    "thread/name/updated",
+    "thread/started",
+    "thread/status/changed",
+    "turn/completed",
+    "turn/started"
+  ],
+  "approval_methods": [],
+  "completed_at": "2026-11-02T08:50:02.865747+00:00"
+}

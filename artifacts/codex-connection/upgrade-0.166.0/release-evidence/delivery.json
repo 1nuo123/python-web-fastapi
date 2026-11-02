@@ -1,0 +1,76 @@
+{
+  "completed_local_at": "2026-11-02T09:54:28.177092+00:00",
+  "implementation_digest": "a79e7d6f9cd436ce48718b888513e8332885f247cf9729965ee4c7511220250e",
+  "reviewed_versions": [
+    "0.145.0",
+    "0.162.0",
+    "0.163.0",
+    "0.166.0"
+  ],
+  "recommended_cli": "0.166.0",
+  "agent_version": "0.1.48",
+  "gate_input_reports": 12,
+  "real_approval_cases": 32,
+  "msi": "E:\\python_web_fastapi\\codex-remote-agent-releases\\releases\\0.1.48\\CodexRemoteAgent.msi",
+  "msi_sha256": "790324b343a0b9694d143cd13f42478f958947699fb43b903f3d0b49b48d6aaa",
+  "executable_sha256": "54ef6639a38cccf5d3e93166007c4656302773c15f11a2f5adb52c5fcf6807c1",
+  "msi_payload_verified": true,
+  "extracted_binary_e2e_passed": true,
+  "legacy_reference_actual_runtime_observation": "legacy-reference-observation.json",
+  "rollback_combination": {
+    "agent": "0.1.47",
+    "cli": "0.163.0",
+    "isolated_binary_e2e_passed": true,
+    "previous_msi_sha256": "cc0bb71ab0a49c617458ea9893f9c05c1fec7281c5859615abb029b503cbefda",
+    "previous_executable_sha256": "bd79491c5bd59b8ea210609f5e39f5c7e57e923896ae1ab8404056c02405a2a1"
+  },
+  "runtime_recovery_evidence_reused": "Passed after runtime refresh fix; subsequent source change only corrected the separate long-partition observation deadline. Recovery scenario and runtime implementation were unchanged.",
+  "production_deployed": false,
+  "installed_agent_replaced": false,
+  "published": false,
+  "website_download_metadata_switched": false,
+  "unit_tests_run": false,
+  "browser_acceptance_run": false,
+  "pending": [
+    "Deploy control plane and changed frontend",
+    "Verify actual same-device covering upgrade preserves binding/workspaces/state",
+    "Verify production rollback procedure without destructive uninstall",
+    "Publish immutable release assets and then synchronize download metadata"
+  ],
+  "uncovered_real_errors": [
+    "modelNotFound on this configured provider",
+    "policyCapacityUnavailable",
+    "modelProviderPolicyConflict"
+  ],
+  "public_http_product_chain": {
+    "report": "msi-http-product-chain.json",
+    "sha256": "310a2f74e730cc6d08d330f23ca9c17c3ac0e46ca8d978ddaec9b7cdabcf56d9",
+    "passed": true,
+    "model": "gpt-6.1-sol",
+    "public_terminal_received": true,
+    "assistant_output_received": true,
+    "original_user_operation_identity_preserved": true,
+    "persistent_history_confirmed": true,
+    "history_read_504_count": 1,
+    "turn_resubmitted": false,
+    "fixture_thread_deleted": true,
+    "owned_processes_stopped": true,
+    "client_sha256": "af204a538484fc40bb27b23799af1d1c35fe5039e0bbc5676f29977783ca26ed",
+    "executable_sha256": "54ef6639a38cccf5d3e93166007c4656302773c15f11a2f5adb52c5fcf6807c1",
+    "implementation_digest": "a79e7d6f9cd436ce48718b888513e8332885f247cf9729965ee4c7511220250e"
+  },
+  "remaining_acceptance_limits": [
+    "No real same-device MSI covering upgrade or production rollback has been performed",
+    "Prior MSI rejects direct downgrade; uninstall purges binding state and is not an acceptable rollback",
+    "The existing supervisor unit fixtures still reference removed parameters and old read-only assertions; not migrated or run"
+  ],
+  "production_handoff": {
+    "owner": "user",
+    "confirmed_on": "2026-11-02",
+    "user_instruction": "线上由我来部署",
+    "ssh_details_required_from_user": false,
+    "status": "handed_off_not_executed",
+    "steps_reference": "../README.md#用户接手的线上步骤",
+    "commands_reference": "../DEPLOY_COMMANDS.md"
+  }
+}

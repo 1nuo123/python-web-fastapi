@@ -1,0 +1,44 @@
+{
+  "original_report": "cli-0.166.0.json",
+  "original_outcome": "cleanup unknown after deadline",
+  "queries": [
+    {
+      "params": {
+        "limit": 20,
+        "searchTerm": "Codex compatibility acceptance",
+        "sortKey": "created_at",
+        "sortDirection": "desc",
+        "modelProviders": [],
+        "sourceKinds": [
+          "appServer",
+          "exec",
+          "cli",
+          "vscode"
+        ],
+        "archived": false
+      },
+      "matches": [],
+      "nextCursor": null
+    },
+    {
+      "params": {
+        "limit": 20,
+        "searchTerm": "Codex compatibility acceptance",
+        "sortKey": "created_at",
+        "sortDirection": "desc",
+        "modelProviders": [],
+        "sourceKinds": [
+          "appServer",
+          "exec",
+          "cli",
+          "vscode"
+        ],
+        "archived": true
+      },
+      "matches": [],
+      "nextCursor": null
+    }
+  ],
+  "cleanup_confirmed": false,
+  "process_stopped": true
+}

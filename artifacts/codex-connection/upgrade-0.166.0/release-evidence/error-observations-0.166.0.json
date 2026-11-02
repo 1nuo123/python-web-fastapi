@@ -1,0 +1,54 @@
+{
+  "started_at": "2026-11-02T08:59:28.324840+00:00",
+  "implementation_digest": "1eaeff05d5a3371e8ea9f099be6191185ff6a5d5897e1017bdb31d50afa9e2de",
+  "binary_provenance": {
+    "requested": "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "9d563ee4e0441ff9d59d612013e0460ddf8e5709735c2d9f6b98b7ef8ca4eb42"
+      }
+    ]
+  },
+  "observations": [
+    {
+      "scenario": "unconfigured provider",
+      "rpc_error": {
+        "code": -32600,
+        "message": "failed to load configuration: Model provider `acceptance_missing_provider_b60cfbb0ee57484893d41fd12771a41e` not found",
+        "data": null
+      },
+      "product_error_kind": null,
+      "single_request": true
+    },
+    {
+      "scenario": "real CLI schema differs from isolated audited snapshot",
+      "initialized": true,
+      "profile_loaded": false,
+      "decision": "read_only",
+      "reason": "unknown_schema_read_only",
+      "upstream_business_requests": 0
+    }
+  ],
+  "uncovered": [
+    "policyCapacityUnavailable requires real policy capacity exhaustion",
+    "modelProviderPolicyConflict requires a conflicting managed policy",
+    "missing model dedicated classification depends on configured provider; prior request is observed, never resubmitted"
+  ],
+  "cleanup": {
+    "prior_thread_not_found_in_recent_200": true,
+    "observation_process_stopped": true,
+    "mismatch_process_stopped": true
+  },
+  "prior_client_failure": "Wrong v1 InitializeParams path after product process already stopped; original log retained",
+  "version": "0.166.0",
+  "schema_digest": "54d92f98bb4d078ea004d7865771c01b49494ed671a10e42287b6777331da464",
+  "provider_operation_id": "4ca613fe-1209-4c96-b172-afc263fa6615",
+  "client_failures": [
+    "TypeError: AppServerManifestRegistry.calculate_directory_digest() missing 1 required positional argument: 'directory'"
+  ],
+  "completed_at": "2026-11-02T09:01:05.509425+00:00"
+}

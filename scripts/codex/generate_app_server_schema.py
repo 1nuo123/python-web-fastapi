@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
@@ -56,6 +56,8 @@ class AppServerSchemaGenerationCommand(BaseModel):
     expected_version: str | None = Field(default=None, min_length=1, max_length=64)
     target_platform: str = Field(min_length=1, max_length=128)
     license_notice_path: str = Field(min_length=1, max_length=512)
+    binary_source: str = Field(min_length=1, max_length=1024)
+    history_strategy: Literal["turns_page", "items_page"] = "items_page"
 
 
 class AppServerSchemaSnapshotGenerator:
@@ -65,6 +67,8 @@ class AppServerSchemaSnapshotGenerator:
         """生成 JSON Schema、TypeScript、manifest 与 manifest schema。"""
 
         codex_command = CodexProcessSupport.resolve_command(command.codex_binary)
+        if len(codex_command) != 1 or not Path(codex_command[0]).is_file():
+            raise ValueError("协议生成必须指定精确的原生Codex可执行文件，不能使用npm启动器。")
         codex_version = self._read_version(codex_command)
         if command.expected_version is not None and codex_version != command.expected_version:
             raise ValueError(
@@ -99,6 +103,9 @@ class AppServerSchemaSnapshotGenerator:
                 license_notice_path=command.license_notice_path,
                 json_schema_directory=json_schema_directory,
                 typescript_directory=typescript_directory,
+                codex_command=codex_command,
+                binary_source=command.binary_source,
+                history_strategy=command.history_strategy,
             )
             (staging_release / MANIFEST_FILENAME).write_text(
                 manifest.model_dump_json(indent=2),
@@ -164,6 +171,9 @@ class AppServerSchemaSnapshotGenerator:
         license_notice_path: str,
         json_schema_directory: Path,
         typescript_directory: Path,
+        codex_command: tuple[str, ...],
+        binary_source: str,
+        history_strategy: Literal["turns_page", "items_page"],
     ) -> AppServerSchemaManifestEnvelope:
         approval_probe = AppServerApprovalProtocolProbe().run(
             schema_directory=json_schema_directory,
@@ -177,6 +187,11 @@ class AppServerSchemaSnapshotGenerator:
             ),
             detail=AppServerSchemaSnapshotDetail(
                 generated_at=datetime.now(UTC),
+                generator_binary_path=str(Path(codex_command[0]).resolve()),
+                generator_binary_sha256=hashlib.sha256(
+                    Path(codex_command[0]).read_bytes()
+                ).hexdigest(),
+                generator_binary_source=binary_source,
                 target_platform=target_platform,
                 generator_commands=(
                     "codex app-server generate-json-schema",
@@ -187,12 +202,8 @@ class AppServerSchemaSnapshotGenerator:
                     json_schema_directory
                 ),
                 typescript_file_count=self._count_files(typescript_directory),
-                typescript_bundle_sha256=self._calculate_directory_digest(
-                    typescript_directory
-                ),
-                approval_schema_digest_sha256=(
-                    approval_probe.approval_schema_digest_sha256
-                ),
+                typescript_bundle_sha256=self._calculate_directory_digest(typescript_directory),
+                approval_schema_digest_sha256=(approval_probe.approval_schema_digest_sha256),
                 approval_server_request_methods=tuple(
                     AppServerMethodName(method.value)
                     for method in approval_probe.approval_server_request_methods
@@ -202,16 +213,14 @@ class AppServerSchemaSnapshotGenerator:
                         schema_filename=filename,
                         required_fields=tuple(fields),
                     )
-                    for filename, fields in sorted(
-                        approval_probe.response_required_fields.items()
-                    )
+                    for filename, fields in sorted(approval_probe.response_required_fields.items())
                 ),
-                confirmation_response_expected=(
-                    approval_probe.confirmation_response_expected
-                ),
+                confirmation_response_expected=(approval_probe.confirmation_response_expected),
                 supported_agent_protocol_versions=("1.0", "2.0"),
                 capabilities=AppServerDefaultCatalog().build_capabilities(),
                 method_catalog=AppServerDefaultCatalog().build_method_catalog(),
+                history_strategy=history_strategy,
+                allow_experimental_api=True,
                 license_notice_path=license_notice_path,
             ),
         )
@@ -245,6 +254,10 @@ class AppServerSchemaGenerationCli:
         parser.add_argument("--expected-version")
         parser.add_argument("--target-platform", default=os.name)
         parser.add_argument("--license-notice", default=DEFAULT_LICENSE_NOTICE_PATH)
+        parser.add_argument("--binary-source", required=True)
+        parser.add_argument(
+            "--history-strategy", choices=("turns_page", "items_page"), default="items_page"
+        )
         arguments = parser.parse_args(argv)
         command = AppServerSchemaGenerationCommand(
             codex_binary=str(arguments.codex_bin),
@@ -252,6 +265,8 @@ class AppServerSchemaGenerationCli:
             expected_version=arguments.expected_version,
             target_platform=str(arguments.target_platform),
             license_notice_path=str(arguments.license_notice),
+            binary_source=arguments.binary_source,
+            history_strategy=arguments.history_strategy,
         )
         AppServerSchemaSnapshotGenerator().execute(command)
         return 0

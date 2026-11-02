@@ -1,0 +1,32 @@
+{
+  "executable_sha256": "54ef6639a38cccf5d3e93166007c4656302773c15f11a2f5adb52c5fcf6807c1",
+  "packaged_profiles": [
+    {
+      "version": "0.145.0",
+      "manifest_sha256": "80cf9f2d39045c9acf2724cb62682dabb50d1d2f216013dd5c72d69e764d5aab",
+      "json_count": 273,
+      "typescript_count": 617
+    },
+    {
+      "version": "0.162.0",
+      "manifest_sha256": "78cb92ede591d5ac42664247de2314505efddf594bbfe3fe95cded889892b013",
+      "json_count": 317,
+      "typescript_count": 743
+    },
+    {
+      "version": "0.163.0",
+      "manifest_sha256": "0ea219aaf867b3b3cfbed719666c59aa25a3bd06b9bc4a2c8a0fdb0f1eb4d5ba",
+      "json_count": 318,
+      "typescript_count": 747
+    },
+    {
+      "version": "0.166.0",
+      "manifest_sha256": "f3703556ad144f91c971ba67eefd8702923e9824a19535000f1e2e232bc567d7",
+      "json_count": 321,
+      "typescript_count": 760
+    }
+  ],
+  "recommendation": {
+    "recommended_codex_version": "0.166.0"
+  }
+}

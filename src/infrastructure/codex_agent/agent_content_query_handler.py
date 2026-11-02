@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
+
 from pydantic import JsonValue
 
 from src.core.codex_contract.agent_content_contract import (
@@ -25,9 +26,9 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
 )
 from src.core.codex_contract.app_server_jsonrpc_contract import (
     AppServerMessageTooLargeError,
+    AppServerProtocolError,
     AppServerRpcClientPort,
     AppServerRpcError,
-    AppServerProtocolError,
 )
 from src.core.codex_contract.app_server_product_contract import AppServerThreadReadProductResult
 from src.core.codex_contract.connection_session_contract import (
@@ -38,10 +39,10 @@ from src.infrastructure.codex.agent_protocol_codec import AgentProtocolCodecRegi
 from src.infrastructure.codex.codex_connection_session import CodexDuplexConnectionSession
 from src.infrastructure.codex_agent.agent_bounded_history_reader import AgentBoundedHistoryReader
 from src.infrastructure.codex_agent.agent_content_reader import AgentContentReader
-from src.infrastructure.codex_agent.agent_timeline_store import AgentTimelineStore
 from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
     AgentThreadHistoryWindowCache,
 )
+from src.infrastructure.codex_agent.agent_timeline_store import AgentTimelineStore
 
 
 class AgentContentQueryHandler:
@@ -60,6 +61,7 @@ class AgentContentQueryHandler:
         validate_workspace: Callable[[str], object],
         source_epoch: UUID,
         source_seq: int,
+        app_server_instance_id: str | None = None,
     ) -> None:
         self._host_id = host_id
         self._key_id = key_id
@@ -72,6 +74,7 @@ class AgentContentQueryHandler:
             strategy=strategy,
             sanitize=sanitize,
             sanitize_source=sanitize_source,
+            source_epoch=f"{source_epoch}:{app_server_instance_id or ''}",
         )
         self._validate_workspace = validate_workspace
         self._codec = AgentProtocolCodecRegistry(bounded_content=True)

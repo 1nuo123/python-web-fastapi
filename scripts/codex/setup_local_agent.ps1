@@ -19,8 +19,6 @@ $stateDirectory = if ($DeploymentProfile -eq "development") {
 }
 $configPath = Join-Path $stateDirectory "agent.toml"
 $workspaceRoot = $repositoryRoot
-$schemaDigest = "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109"
-$codexVersion = "0.145.0"
 
 if ($DeploymentProfile -eq "development") {
     if ([string]::IsNullOrWhiteSpace($DevelopmentCaCertificatePath)) {
@@ -34,6 +32,11 @@ if ($DeploymentProfile -eq "development") {
 
 Push-Location $repositoryRoot
 try {
+    $profileJson = & uv run python -c "from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry; print(AppServerManifestRegistry().recommended_manifest().model_dump_json())"
+    if ($LASTEXITCODE -ne 0) { throw "Recommended Codex profile is not approved." }
+    $profile = $profileJson | ConvertFrom-Json
+    $codexVersion = [string]$profile.header.codex_version
+    $schemaDigest = [string]$profile.detail.json_schema_bundle_sha256
     $agentSetupArguments = @(
         "--deployment-profile", $DeploymentProfile,
         "--config", $configPath,

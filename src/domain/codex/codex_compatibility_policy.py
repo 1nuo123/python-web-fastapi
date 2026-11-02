@@ -94,38 +94,20 @@ class CodexCompatibilityPolicy:
     def evaluate(self, compatibility: CodexCompatibilityTuple) -> CodexCompatibilityResult:
         """计算目标方法是否允许执行。"""
 
-        if compatibility.codex_version is None or compatibility.app_server_schema_digest is None:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.BLOCKED,
-                reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
+        connection = self.evaluate_connection(
+            CodexConnectionCompatibilityTuple(
+                codex_version=compatibility.codex_version,
+                agent_protocol_version=compatibility.agent_protocol_version,
+                app_server_schema_digest=compatibility.app_server_schema_digest,
+                capabilities=compatibility.capabilities,
             )
-        version_boundary = self._evaluate_version_boundary(compatibility.codex_version)
-        if version_boundary is not None:
-            return version_boundary
-        manifest = self._manifests.get(compatibility.codex_version)
-        if manifest is None:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.UPGRADE_REQUIRED,
-                reason=CodexCompatibilityReason.VERSION_NOT_SUPPORTED,
-            )
-        if manifest.header.review_status == AppServerSchemaReviewStatus.BLOCKED:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.BLOCKED,
-                reason=CodexCompatibilityReason.MANIFEST_NOT_APPROVED,
-            )
-        if manifest.header.review_status != AppServerSchemaReviewStatus.APPROVED:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.READ_ONLY,
-                reason=CodexCompatibilityReason.MANIFEST_NOT_APPROVED,
-            )
-        if (
-            compatibility.agent_protocol_version
-            not in manifest.detail.supported_agent_protocol_versions
-        ):
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.UPGRADE_REQUIRED,
-                reason=CodexCompatibilityReason.AGENT_PROTOCOL_NOT_SUPPORTED,
-            )
+        )
+        if connection.decision != CodexCompatibilityDecision.COMPATIBLE:
+            # READ_ONLY describes access to existing product data, never an
+            # unreviewed upstream RPC grant, even for a method named "read".
+            return connection.model_copy(update={"decision": CodexCompatibilityDecision.BLOCKED})
+        assert compatibility.codex_version is not None
+        manifest = self._manifests[compatibility.codex_version]
         method_policy = next(
             (
                 policy
@@ -138,18 +120,6 @@ class CodexCompatibilityPolicy:
             return CodexCompatibilityResult(
                 decision=CodexCompatibilityDecision.BLOCKED,
                 reason=CodexCompatibilityReason.METHOD_NOT_SUPPORTED,
-            )
-        if compatibility.app_server_schema_digest != manifest.detail.json_schema_bundle_sha256:
-            if method_policy.effect == AppServerMethodEffect.READ:
-                return CodexCompatibilityResult(
-                    decision=CodexCompatibilityDecision.READ_ONLY,
-                    reason=CodexCompatibilityReason.UNKNOWN_SCHEMA_READ_ONLY,
-                    method_effect=method_policy.effect,
-                )
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.BLOCKED,
-                reason=CodexCompatibilityReason.UNKNOWN_SCHEMA_MUTATION_BLOCKED,
-                method_effect=method_policy.effect,
             )
         required_capability = method_policy.required_capability
         if (
@@ -175,7 +145,7 @@ class CodexCompatibilityPolicy:
     ) -> CodexCompatibilityResult:
         """校验 hello 的精确版本、digest、协议和 capability 子集。"""
 
-        if compatibility.codex_version is None or compatibility.app_server_schema_digest is None:
+        if compatibility.codex_version is None:
             return CodexCompatibilityResult(
                 decision=CodexCompatibilityDecision.BLOCKED,
                 reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
@@ -186,9 +156,8 @@ class CodexCompatibilityPolicy:
         manifest = self._manifests.get(compatibility.codex_version)
         if manifest is None:
             return CodexCompatibilityResult(
-                # A CLI version is an observation, not a write grant.  An
-                # unreviewed version may still expose safe read-only data;
-                # all mutations remain fenced by the connection decision.
+                # Retain device management and previously saved product data.
+                # No upstream methods are granted without an audited schema.
                 decision=CodexCompatibilityDecision.READ_ONLY,
                 reason=CodexCompatibilityReason.UNKNOWN_VERSION_READ_ONLY,
             )

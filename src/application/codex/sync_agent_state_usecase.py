@@ -83,7 +83,7 @@ from src.core.codex_contract.workspace_contract import (
 )
 from src.core.persistence_contract.unit_of_work_contract import PersistenceSession
 from src.core.worktree_contract.worktree_contract import GitWorktreePolicy
-from src.domain.codex.codex_compatibility_policy import CodexCompatibilityDecision
+from src.domain.codex.codex_compatibility_policy import CodexCompatibilityResult
 from src.domain.codex.thread_execution_state import thread_status_for_phase
 from src.domain.codex.thread_title_policy import CodexThreadTitlePolicy
 
@@ -249,7 +249,7 @@ class SyncCodexAgentStateUsecase:
         self,
         host_id: UUID,
         principal: AgentDevicePrincipal,
-        decision: CodexCompatibilityDecision,
+        compatibility: CodexCompatibilityResult,
     ) -> None:
         """持久化已协商的兼容状态，DB 仍只保存最后已知值。"""
 
@@ -265,7 +265,8 @@ class SyncCodexAgentStateUsecase:
                 ),
                 detail=CodexHostCompatibilityObservationDetail(
                     compatibility=CodexHostCompatibilityDetail(
-                        state=CodexHostCompatibilityState(decision.value),
+                        state=CodexHostCompatibilityState(compatibility.decision.value),
+                        reason_code=compatibility.reason.value,
                     )
                 ),
             )

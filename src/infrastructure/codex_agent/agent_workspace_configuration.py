@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import portalocker
-
 from pathlib import Path
 from typing import Final
-from src.core.codex_contract.workspace_contract import CodexWorkspaceExecutionPreferences
 from uuid import uuid4
 
-from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
+import portalocker
 
+from src.core.codex_contract.workspace_contract import CodexWorkspaceExecutionPreferences
+from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
 from src.infrastructure.codex_agent.agent_configuration import (
     AgentWorkspaceSettings,
     CodexHostAgentSettings,
@@ -152,6 +151,7 @@ class WindowsAgentWorkspaceConfiguration:
         """提交前只读本机能力；不更改运行中线程、CLI 配置或登录。"""
         import asyncio
         import logging
+
         from src.infrastructure.codex_agent.app_server_process_supervisor import (
             AppServerProcessSupervisor,
         )
@@ -167,9 +167,7 @@ class WindowsAgentWorkspaceConfiguration:
 
             supervisor = AppServerProcessSupervisor(
                 codex_binary=settings.agent.codex_binary,
-                allowed_versions=[settings.protocol.expected_codex_version],
                 max_line_bytes=settings.agent.max_app_server_line_bytes,
-                allow_experimental_api=settings.protocol.allow_experimental_api,
                 notification_handler=ignore,
                 request_handler=ignore,
                 warning_handler=ignore,
@@ -177,6 +175,8 @@ class WindowsAgentWorkspaceConfiguration:
             )
             try:
                 handle = await supervisor.start()
+                if handle.profile is None:
+                    raise ValueError("本机 CLI 协议尚未通过审核，不能读取上游项目设置。")
                 resolver = ProjectExecutionSettings(self._config_path)
                 return [
                     await resolver.resolve_workspace(workspace, handle.client)

@@ -1,0 +1,49 @@
+{
+  "environment": "Windows; real CLI, product actor, TLS/WSS, approval HTTP API; isolated workspace",
+  "scenarios": [
+    {
+      "name": "real permissions accept HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    },
+    {
+      "name": "real command accept HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    },
+    {
+      "name": "real command decline HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    },
+    {
+      "name": "real command cancel HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    }
+  ],
+  "acceptance_runner_sha256": "e75bf7c0cf40d9853a644ab0e60ba3c46c89e58663bc78615f85125ee272738c",
+  "cli_version": "0.163.0",
+  "implementation_digest": "1eaeff05d5a3371e8ea9f099be6191185ff6a5d5897e1017bdb31d50afa9e2de",
+  "binary_provenance": {
+    "requested": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "uncovered": [
+    "Browser UI",
+    "Public deployed network"
+  ],
+  "schema_digest": "26d29150781fc9fb69e43c8e0fbe2d4834f4032a34d28383332177e80a884314",
+  "model": "gpt-6.1-sol",
+  "passed": true,
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:08:14.392540+00:00"
+}

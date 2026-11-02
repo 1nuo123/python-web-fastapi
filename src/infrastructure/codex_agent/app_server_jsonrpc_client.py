@@ -13,6 +13,7 @@ from pydantic import JsonValue, ValidationError
 
 from src.core.codex_contract.app_server_jsonrpc_contract import (
     AppServerClientStoppedError,
+    AppServerErrorKind,
     AppServerLineReaderPort,
     AppServerLineWriterPort,
     AppServerMessageTooLargeError,
@@ -238,7 +239,10 @@ class AppServerJsonRpcClient:
                     operation_id=operation_id,
                 )
             except AppServerRpcError as exc:
-                if exc.error.code != APP_SERVER_OVERLOAD_ERROR_CODE:
+                if (
+                    exc.error.code != APP_SERVER_OVERLOAD_ERROR_CODE
+                    or AppServerErrorKind.from_error_data(exc.error.data) is not None
+                ):
                     raise
                 if not policy.retry_on_overload:
                     raise AppServerOverloadBudgetExceededError(method) from exc

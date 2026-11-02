@@ -1,0 +1,79 @@
+{
+  "started_at": "2026-11-02T08:31:48.850061+00:00",
+  "binary": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+  "checks": [
+    "initialize/initialized",
+    "model/list",
+    "effective config and requirements",
+    "thread/start",
+    "turn/start and real terminal events",
+    "thread/read and product history adapter",
+    "thread/turns/list",
+    "thread/resume",
+    "turn/steer and turn/interrupt terminal",
+    "thread/delete acceptance-only history"
+  ],
+  "passed": false,
+  "implementation_digest": "7faa047cfeeaaf7ca02f1244e912cf2ff36e69816342aeb0eb4f3d5d7104b520",
+  "binary_provenance": {
+    "requested": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "83751f15cb6a0a7b97df67752c001e3fe1c20e18ffbfec3ff63567296205eb6c"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "cleanup": {
+    "thread_deleted": true,
+    "process_stopped": true,
+    "request": {
+      "method": "thread/delete",
+      "thread_id": "01a19b62-f40f-7971-9376-20049415140e",
+      "operation_id": "df38e4ca-87c6-4ecd-bc1f-fdd6bd15e21e"
+    }
+  },
+  "version": "0.145.0",
+  "schema_digest": "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109",
+  "profile_verified": true,
+  "model": "gpt-5.6-sol",
+  "thread_id": "01a19b62-f40f-7971-9376-20049415140e",
+  "workspace": "C:\\Users\\ThinkPad\\AppData\\Local\\Temp\\codex-compatibility-ibnjac59",
+  "terminal_at_failure": {
+    "id": "01a19b63-57ac-7e51-8be5-22c369e8a30d",
+    "items": [],
+    "itemsView": "notLoaded",
+    "status": "interrupted",
+    "error": null,
+    "startedAt": 1793608341,
+    "completedAt": 1793608341,
+    "durationMs": 507
+  },
+  "error": "AssertionError: ",
+  "error_chain": [
+    {
+      "type": "AssertionError",
+      "message": ""
+    }
+  ],
+  "notifications": [
+    "account/rateLimits/updated",
+    "item/agentMessage/delta",
+    "item/commandExecution/outputDelta",
+    "item/completed",
+    "item/started",
+    "mcpServer/startupStatus/updated",
+    "remoteControl/status/changed",
+    "thread/name/updated",
+    "thread/started",
+    "thread/status/changed",
+    "turn/completed",
+    "turn/started"
+  ],
+  "approval_methods": [],
+  "completed_at": "2026-11-02T08:32:23.248071+00:00"
+}

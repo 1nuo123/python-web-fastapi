@@ -18,10 +18,32 @@
       "passed": true
     }
   ],
+  "acceptance_runner_sha256": "d34c73d399ffe6f8fb78e9dfa3bfb8bd405c83afef950e591a4115bf5da2d881",
   "cli_version": "0.145.0",
-  "implementation_digest": "ba5372ab42db1cec5cfbd26f19d42fa4a27b84a50a796fb0169231072d91997a",
+  "implementation_digest": "a79e7d6f9cd436ce48718b888513e8332885f247cf9729965ee4c7511220250e",
+  "binary_provenance": {
+    "requested": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\ThinkPad\\AppData\\Local\\npm-cache\\_npx\\1b3b41faa9fc47f5\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "83751f15cb6a0a7b97df67752c001e3fe1c20e18ffbfec3ff63567296205eb6c"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "uncovered": [
+    "Browser UI",
+    "Public deployed network"
+  ],
   "schema_digest": "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109",
   "model": "gpt-5.6-sol",
   "passed": true,
-  "completed_at": "2026-10-20T05:27:19.337716+00:00"
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:14:26.312028+00:00"
 }

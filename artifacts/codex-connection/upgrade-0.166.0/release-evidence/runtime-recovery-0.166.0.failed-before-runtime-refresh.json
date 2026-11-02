@@ -1,0 +1,12 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.166.0",
+  "scenarios": [],
+  "acceptance_runner_sha256": "e75bf7c0cf40d9853a644ab0e60ba3c46c89e58663bc78615f85125ee272738c",
+  "passed": false,
+  "error": "TimeoutError: 端到端条件未在截止时间内成立",
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:04:01.670941+00:00"
+}

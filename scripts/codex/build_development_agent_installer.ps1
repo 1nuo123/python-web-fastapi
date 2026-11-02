@@ -10,7 +10,6 @@ $ErrorActionPreference = "Stop"
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $distRoot = Join-Path $repositoryRoot "dist"
 $runtimeSettingsPath = Join-Path $repositoryRoot "config\runtime\codex_control_runtime\codex_control_runtime_base.toml"
-$schemaManifestPath = Join-Path $repositoryRoot "protocol\codex_app_server\0.145.0\manifest.json"
 $agentVersionPattern = '(?m)^agent_release_version\s*=\s*"(?<version>\d+\.\d+\.\d+)"\s*$'
 $runtimeSettings = Get-Content -LiteralPath $runtimeSettingsPath -Raw -Encoding UTF8
 
@@ -18,9 +17,6 @@ if ($runtimeSettings -notmatch $agentVersionPattern) {
   throw "Unable to read the Agent release version from runtime settings."
 }
 $agentVersion = $Matches.version
-$schemaManifest = Get-Content -LiteralPath $schemaManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$codexVersion = [string]$schemaManifest.header.codex_version
-$schemaDigest = [string]$schemaManifest.detail.json_schema_bundle_sha256
 
 if ([string]::IsNullOrWhiteSpace($DevelopmentCaCertificatePath)) {
   $DevelopmentCaCertificatePath = Join-Path $repositoryRoot "artifacts\codex-dev-root-ca.crt"
@@ -39,6 +35,9 @@ $wixExecutable = Join-Path $wixToolDirectory "wix.exe"
 
 Push-Location $repositoryRoot
 try {
+  & uv run python -m scripts.codex.verify_compatibility_release
+  if ($LASTEXITCODE -ne 0) { throw "Compatibility release evidence is not current." }
+
   New-Item -ItemType Directory -Force $distRoot | Out-Null
   New-Item -ItemType Directory -Force $payloadRoot | Out-Null
   New-Item -ItemType Directory -Force $wixToolDirectory | Out-Null
@@ -65,9 +64,7 @@ try {
   & uv run python -m src.cli.build_codex_agent_bootstrap `
     --output (Join-Path $payloadRoot "agent-bootstrap.toml") `
     --development-origin $DevelopmentOrigin `
-    --agent-version $agentVersion `
-    --expected-codex-version $codexVersion `
-    --app-server-schema-digest $schemaDigest
+    --agent-version $agentVersion
   if ($LASTEXITCODE -ne 0) {
     throw "Development Agent bootstrap generation failed."
   }

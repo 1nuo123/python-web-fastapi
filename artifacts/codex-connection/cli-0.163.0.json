@@ -1,6 +1,6 @@
 {
-  "started_at": "2026-10-20T05:25:28.568993+00:00",
-  "binary": "E:/python_web_fastapi/.codex-tmp/cli-0.163.0/node_modules/.bin/codex.cmd",
+  "started_at": "2026-11-02T09:16:59.783323+00:00",
+  "binary": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
   "checks": [
     "initialize/initialized",
     "model/list",
@@ -10,14 +10,325 @@
     "thread/read and product history adapter",
     "thread/turns/list",
     "thread/resume",
+    "resume preserves effective permissions, model and provider",
     "turn/steer and turn/interrupt terminal",
+    "thread/items/list turn scope, independent cursors, asc/desc and empty boundary",
+    "real history change invalidates the prior product cursor",
+    "cache invalidation rejects the prior product cursor",
+    "real product bounded history cache miss, continuation and UTF-8 content",
+    "real App Server restart and resume reject prior source_epoch cursor",
     "thread/delete acceptance-only history"
   ],
   "passed": true,
-  "implementation_digest": "ba5372ab42db1cec5cfbd26f19d42fa4a27b84a50a796fb0169231072d91997a",
+  "implementation_digest": "a79e7d6f9cd436ce48718b888513e8332885f247cf9729965ee4c7511220250e",
+  "binary_provenance": {
+    "requested": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "cleanup": {
+    "thread_deleted": true,
+    "process_stopped": true,
+    "request": {
+      "method": "thread/delete",
+      "thread_id": "01a19b8c-4a3a-7980-a4f9-2e29429ac9a5",
+      "operation_id": "0be6b68e-b7af-4c28-8015-c5a6213fbb07"
+    }
+  },
+  "stage": "completed",
   "version": "0.163.0",
   "schema_digest": "26d29150781fc9fb69e43c8e0fbe2d4834f4032a34d28383332177e80a884314",
   "profile_verified": true,
+  "model": "gpt-6.1-sol",
+  "effective_permissions": {
+    "approval_policy": "untrusted",
+    "reviewer": "user",
+    "sandbox_type": "workspaceWrite",
+    "model": "gpt-6.1-sol",
+    "provider": "code4ai"
+  },
+  "thread_id": "01a19b8c-4a3a-7980-a4f9-2e29429ac9a5",
+  "workspace": "C:\\Users\\ThinkPad\\AppData\\Local\\Temp\\codex-compatibility-yk4eltar",
+  "history_diagnostics": {
+    "strategy": "items_page",
+    "rpc_pages": [
+      {
+        "method": "thread/turns/list",
+        "turn_id": null,
+        "direction": "asc",
+        "page": 0,
+        "has_input_cursor": false,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": null
+          }
+        ]
+      },
+      {
+        "method": "thread/turns/list",
+        "turn_id": null,
+        "direction": "asc",
+        "page": 1,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-972b-7ed1-9433-a42dc4482961",
+            "item_id": null
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "asc",
+        "page": 0,
+        "has_input_cursor": false,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "01a19b8c-5352-7b32-a79d-f40f5998e8ea"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "asc",
+        "page": 1,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "msg_0271d6d9acdf7f50016ae8551792788192b2e234fd21ae8c49"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "asc",
+        "page": 2,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "exec-1d27ab83-cbe4-4129-985f-53785a72bb98"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "asc",
+        "page": 3,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "msg_0271d6d9acdf7f50016ae855213858819281b149857dcf1eec"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "desc",
+        "page": 0,
+        "has_input_cursor": false,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "msg_0271d6d9acdf7f50016ae855213858819281b149857dcf1eec"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "desc",
+        "page": 1,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "exec-1d27ab83-cbe4-4129-985f-53785a72bb98"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "desc",
+        "page": 2,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "msg_0271d6d9acdf7f50016ae8551792788192b2e234fd21ae8c49"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+        "direction": "desc",
+        "page": 3,
+        "has_input_cursor": true,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-4e52-7142-b78b-479cb190cb29",
+            "item_id": "01a19b8c-5352-7b32-a79d-f40f5998e8ea"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-972b-7ed1-9433-a42dc4482961",
+        "direction": "asc",
+        "page": 0,
+        "has_input_cursor": false,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-972b-7ed1-9433-a42dc4482961",
+            "item_id": "01a19b8c-97ee-7820-9239-8c7caca4a7d1"
+          }
+        ]
+      },
+      {
+        "method": "thread/items/list",
+        "turn_id": "01a19b8c-972b-7ed1-9433-a42dc4482961",
+        "direction": "desc",
+        "page": 0,
+        "has_input_cursor": false,
+        "data_type": "list",
+        "count": 1,
+        "identities": [
+          {
+            "turn_id": "01a19b8c-972b-7ed1-9433-a42dc4482961",
+            "item_id": "01a19b8c-97ee-7820-9239-8c7caca4a7d1"
+          }
+        ]
+      }
+    ],
+    "product_pages": [
+      {
+        "page": 0,
+        "turn_ids": [
+          "01a19b8c-972b-7ed1-9433-a42dc4482961"
+        ],
+        "item_ids": [
+          "01a19b8c-97ee-7820-9239-8c7caca4a7d1"
+        ],
+        "kinds": [
+          "user_message"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 1,
+        "turn_ids": [
+          "01a19b8c-4e52-7142-b78b-479cb190cb29"
+        ],
+        "item_ids": [
+          "msg_0271d6d9acdf7f50016ae855213858819281b149857dcf1eec"
+        ],
+        "kinds": [
+          "agent_message"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 2,
+        "turn_ids": [
+          "01a19b8c-4e52-7142-b78b-479cb190cb29"
+        ],
+        "item_ids": [
+          "exec-1d27ab83-cbe4-4129-985f-53785a72bb98"
+        ],
+        "kinds": [
+          "command"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 3,
+        "turn_ids": [
+          "01a19b8c-4e52-7142-b78b-479cb190cb29"
+        ],
+        "item_ids": [
+          "msg_0271d6d9acdf7f50016ae8551792788192b2e234fd21ae8c49"
+        ],
+        "kinds": [
+          "agent_message"
+        ],
+        "content_bytes": [
+          null
+        ]
+      },
+      {
+        "page": 4,
+        "turn_ids": [
+          "01a19b8c-4e52-7142-b78b-479cb190cb29"
+        ],
+        "item_ids": [
+          "01a19b8c-5352-7b32-a79d-f40f5998e8ea"
+        ],
+        "kinds": [
+          "user_message"
+        ],
+        "content_bytes": [
+          9245
+        ]
+      }
+    ]
+  },
+  "history": {
+    "strategy": "items_page",
+    "timeline_cache_hit": false,
+    "items": 5,
+    "content_bytes": 9245
+  },
+  "source_epochs": {
+    "before": "009d25b1-fdf7-471d-a1f4-c089056f0845",
+    "after": "207cd997-91b0-4fbd-b785-823fd27aec72"
+  },
   "notifications": [
     "account/rateLimits/updated",
     "configWarning",
@@ -39,5 +350,5 @@
   "approval_methods": [
     "item/commandExecution/requestApproval"
   ],
-  "completed_at": "2026-10-20T05:25:52.921902+00:00"
+  "completed_at": "2026-11-02T09:17:34.311976+00:00"
 }

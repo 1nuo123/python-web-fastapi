@@ -1,0 +1,76 @@
+{
+  "started_at": "2026-11-02T08:33:46.216774+00:00",
+  "binary": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+  "checks": [
+    "initialize/initialized",
+    "model/list",
+    "effective config and requirements",
+    "thread/start",
+    "turn/start and real terminal events",
+    "thread/read and product history adapter",
+    "thread/turns/list",
+    "thread/resume",
+    "turn/steer and turn/interrupt terminal",
+    "thread/items/list turn scope, independent cursors, asc/desc and empty boundary",
+    "real product bounded history cache miss, continuation and UTF-8 content",
+    "thread/delete acceptance-only history"
+  ],
+  "passed": true,
+  "implementation_digest": "7faa047cfeeaaf7ca02f1244e912cf2ff36e69816342aeb0eb4f3d5d7104b520",
+  "binary_provenance": {
+    "requested": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.163.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "cleanup": {
+    "thread_deleted": true,
+    "process_stopped": true,
+    "request": {
+      "method": "thread/delete",
+      "thread_id": "01a19b64-b5af-7891-b20c-c7dd2d66d514",
+      "operation_id": "31c13e61-3eba-445b-847b-21ff19d56bc6"
+    }
+  },
+  "version": "0.163.0",
+  "schema_digest": "26d29150781fc9fb69e43c8e0fbe2d4834f4032a34d28383332177e80a884314",
+  "profile_verified": true,
+  "model": "gpt-6.1-sol",
+  "thread_id": "01a19b64-b5af-7891-b20c-c7dd2d66d514",
+  "workspace": "C:\\Users\\ThinkPad\\AppData\\Local\\Temp\\codex-compatibility-ab2gg_90",
+  "history": {
+    "strategy": "items_page",
+    "timeline_cache_hit": false,
+    "items": 6,
+    "content_bytes": 9245
+  },
+  "notifications": [
+    "account/rateLimits/updated",
+    "configWarning",
+    "deprecationNotice",
+    "item/agentMessage/delta",
+    "item/commandExecution/outputDelta",
+    "item/completed",
+    "item/started",
+    "mcpServer/startupStatus/updated",
+    "remoteControl/status/changed",
+    "serverRequest/resolved",
+    "thread/name/updated",
+    "thread/started",
+    "thread/status/changed",
+    "turn/completed",
+    "turn/started",
+    "warning"
+  ],
+  "approval_methods": [
+    "item/commandExecution/requestApproval"
+  ],
+  "completed_at": "2026-11-02T08:34:24.589833+00:00"
+}

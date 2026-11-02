@@ -51,7 +51,7 @@ CODEX_PARENT_PROCESS_VARIABLES: Final = frozenset(
     {
         "CODEX_CI",
         # Codex Desktop 注入的路径可能指向另一套 alpha CLI。Agent 必须
-        # 只使用自身解析出的、经版本白名单校验的 codex 入口，避免开发/生产串环境。
+        # 只使用自身解析出的 codex 入口，避免开发/生产串环境。
         "CODEX_CLI_PATH",
         "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
         "CODEX_SHELL",
@@ -122,10 +122,6 @@ class CodexProcessSupport:
             transport.close()
 
 
-class AppServerVersionMismatchError(RuntimeError):
-    """本机 Codex CLI 不满足冻结版本白名单。"""
-
-
 @dataclass(frozen=True, slots=True)
 class AppServerProcessHandle:
     """一个 App Server 进程代次及其 JSON-RPC 客户端。"""
@@ -146,27 +142,25 @@ class AppServerProcessSupervisor:
         self,
         *,
         codex_binary: str,
-        allowed_versions: list[str],
         max_line_bytes: int,
-        allow_experimental_api: bool = False,
         notification_handler: AppServerNotificationHandler,
         request_handler: AppServerRequestHandler,
         warning_handler: AppServerWarningHandler,
         logger: logging.Logger,
         host_id: str = UNBOUND_AGENT_DIAGNOSTIC_HOST_ID,
         subprocess_launcher: WindowsSubprocessLauncher | None = None,
+        manifest_registry: AppServerManifestRegistry | None = None,
     ) -> None:
         self._codex_binary = codex_binary
         self._codex_command: tuple[str, ...] = ()
-        self._allowed_versions = list(allowed_versions)
         self._max_line_bytes = max_line_bytes
-        self._allow_experimental_api = allow_experimental_api
         self._notification_handler = notification_handler
         self._request_handler = request_handler
         self._warning_handler = warning_handler
         self._logger = logger
         self._host_id = host_id
         self._subprocess_launcher = subprocess_launcher or WindowsSubprocessLauncher()
+        self._manifest_registry = manifest_registry or AppServerManifestRegistry()
         self._handle: AppServerProcessHandle | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._process_job: WindowsProcessJob | None = None
@@ -206,7 +200,7 @@ class AppServerProcessSupervisor:
         self._codex_command = CodexProcessSupport.resolve_command(self._codex_binary)
         self._entry_signature = self._read_entry_signature()
         codex_version = await self._read_codex_version()
-        registry = AppServerManifestRegistry()
+        registry = self._manifest_registry
         profile = registry.select(codex_version)
         schema_digest: str | None = None
         if profile is not None:

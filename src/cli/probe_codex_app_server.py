@@ -101,7 +101,6 @@ class CodexAppServerCompatibilityProbe:
         self._notifications: asyncio.Queue[tuple[str, JsonValue]] = asyncio.Queue()
         self._supervisor = AppServerProcessSupervisor(
             codex_binary=codex_binary,
-            allowed_versions=[self._read_manifest_version()],
             max_line_bytes=4_194_304,
             notification_handler=self._record_notification,
             request_handler=self._reject_server_request,
@@ -125,6 +124,10 @@ class CodexAppServerCompatibilityProbe:
             if handle.codex_version != self._read_manifest_version():
                 raise ValueError(
                     "Generate and supply the candidate CLI manifest before probing it."
+                )
+            if handle.profile is None:
+                raise ValueError(
+                    "CLI schema does not match an approved manifest; upstream probing is blocked."
                 )
             client = handle.client
             model_result = await client.request("model/list", {}, timeout_seconds=15)

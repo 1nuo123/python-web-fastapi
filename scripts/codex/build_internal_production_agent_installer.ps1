@@ -22,7 +22,6 @@ $ErrorActionPreference = "Stop"
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $releaseRepository = (Resolve-Path -LiteralPath $ReleaseRepositoryRoot).Path
-$schemaManifestPath = Join-Path $repositoryRoot "protocol\codex_app_server\0.145.0\manifest.json"
 $distRoot = Join-Path $repositoryRoot "dist"
 $payloadRoot = Join-Path $distRoot "installer-payload-internal-$Version"
 $identityPath = Join-Path $distRoot "windows-installer-identity-internal-$Version.json"
@@ -47,12 +46,12 @@ foreach ($immutablePath in @($releaseInstallerPath, $releaseManifestPath, $relea
   }
 }
 
-$schemaManifest = Get-Content -LiteralPath $schemaManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$codexVersion = [string]$schemaManifest.header.codex_version
-$schemaDigest = [string]$schemaManifest.detail.json_schema_bundle_sha256
 
 Push-Location $repositoryRoot
 try {
+  & uv run python -m scripts.codex.verify_compatibility_release
+  if ($LASTEXITCODE -ne 0) { throw "Compatibility release evidence is not current." }
+
   New-Item -ItemType Directory -Force $distRoot | Out-Null
   New-Item -ItemType Directory -Force $payloadRoot | Out-Null
   New-Item -ItemType Directory -Force $localReleaseRoot | Out-Null
@@ -80,9 +79,7 @@ try {
   & uv run python -m src.cli.build_codex_agent_bootstrap `
     --output (Join-Path $payloadRoot "agent-bootstrap.toml") `
     --public-origin $PublicOrigin `
-    --agent-version $Version `
-    --expected-codex-version $codexVersion `
-    --app-server-schema-digest $schemaDigest
+    --agent-version $Version
   if ($LASTEXITCODE -ne 0) {
     throw "Internal Agent bootstrap generation failed."
   }

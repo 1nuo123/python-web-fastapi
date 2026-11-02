@@ -18,10 +18,32 @@
       "passed": true
     }
   ],
+  "acceptance_runner_sha256": "d34c73d399ffe6f8fb78e9dfa3bfb8bd405c83afef950e591a4115bf5da2d881",
   "cli_version": "0.162.0",
-  "implementation_digest": "ba5372ab42db1cec5cfbd26f19d42fa4a27b84a50a796fb0169231072d91997a",
+  "implementation_digest": "a79e7d6f9cd436ce48718b888513e8332885f247cf9729965ee4c7511220250e",
+  "binary_provenance": {
+    "requested": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.162.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "E:\\python_web_fastapi\\.codex-tmp\\cli-0.162.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "E:\\python_web_fastapi\\.codex-tmp\\cli-0.162.0\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "dce685d569526ef4712fa82d20ff20e1309baad5fcd34215e1126698f611242f"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "uncovered": [
+    "Browser UI",
+    "Public deployed network"
+  ],
   "schema_digest": "d56de014b2f9312defddbec6915371e2f995fa17b25b5389e5137a5ebb734fd9",
   "model": "gpt-6.1-sol",
   "passed": true,
-  "completed_at": "2026-10-20T05:27:10.059194+00:00"
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:18:40.818337+00:00"
 }

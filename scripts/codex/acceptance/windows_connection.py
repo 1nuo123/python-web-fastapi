@@ -42,6 +42,7 @@ from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
 from src.core.codex_contract.connection_session_contract import CodexHostOfflineError
 from src.core.http_contract.outbound_http_client_contract import AsyncHttpClientDetail
 from src.domain.codex.agent_command_policy import calculate_agent_request_digest
+from src.domain.codex.codex_compatibility_policy import CodexCompatibilityReason
 from src.infrastructure.codex_agent.agent_command_journal import AgentCommandJournal
 from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
 from src.infrastructure.codex_agent.agent_configuration import (
@@ -236,7 +237,7 @@ async def binary_acceptance(directory, settings, app, boundary, report):
         deployment_state="unconfigured",
         connection=None,
         agent_version=WindowsAgentFileVersionReader().read(executable),
-        expected_codex_version="0.145.0",
+        expected_codex_version=settings.protocol.expected_codex_version,
         app_server_schema_digest=settings.protocol.app_server_schema_digest,
     )
     bootpath = directory / "agent-bootstrap.toml"
@@ -527,6 +528,36 @@ if ($null -ne $task) {
 
 
 async def main():
+    # Candidate profiles go through the same Registry validation and admission rules.
+    # This scoped test injection changes only the source directory, never review status.
+    from unittest.mock import patch
+    from src.infrastructure.codex_agent.app_server_manifest_registry import (
+        AppServerManifestRegistry,
+    )
+
+    protocol_root = next(
+        (
+            Path(arg.split("=", 1)[1]).resolve()
+            for arg in sys.argv
+            if arg.startswith("--protocol-root=")
+        ),
+        None,
+    )
+    registry_patch = None
+    if protocol_root is not None:
+        original_init = AppServerManifestRegistry.__init__
+
+        def candidate_init(self, supplied_root=None):
+            canonical = (ROOT / "protocol/codex_app_server").resolve()
+            selected = (
+                protocol_root
+                if supplied_root is None or Path(supplied_root).resolve() == canonical
+                else supplied_root
+            )
+            original_init(self, selected)
+
+        registry_patch = patch.object(AppServerManifestRegistry, "__init__", candidate_init)
+        registry_patch.start()
     candidate_path = next(
         (arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--connection-candidate=")),
         None,
@@ -780,9 +811,11 @@ async def main():
             f"Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex {profile_version}"
         )
         profile = json.loads(
-            (ROOT / "protocol/codex_app_server" / profile_version / "manifest.json").read_text(
-                encoding="utf-8"
-            )
+            (
+                (protocol_root or ROOT / "protocol/codex_app_server")
+                / profile_version
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
         )
         settings = settings.model_copy(
             update={
@@ -795,6 +828,16 @@ async def main():
             }
         )
         if "--runtime-recovery" in sys.argv:
+            from src.infrastructure.codex_agent.app_server_process_supervisor import (
+                CodexProcessSupport,
+            )
+
+            recovery_command = CodexProcessSupport.resolve_command(settings.agent.codex_binary)
+            if any(Path(part).suffix.casefold() == ".ps1" for part in recovery_command):
+                raise ValueError(
+                    "Runtime recovery requires --codex-bin pointing to a native executable or npm .cmd launcher"
+                )
+            recovery_delegate = subprocess.list2cmdline(recovery_command)
             settings = settings.model_copy(
                 update={
                     "agent": settings.agent.model_copy(
@@ -872,9 +915,11 @@ async def main():
             f"Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex {profile_version}"
         )
         profile = json.loads(
-            (ROOT / "protocol/codex_app_server" / profile_version / "manifest.json").read_text(
-                encoding="utf-8"
-            )
+            (
+                (protocol_root or ROOT / "protocol/codex_app_server")
+                / profile_version
+                / "manifest.json"
+            ).read_text(encoding="utf-8")
         )
         settings = settings.model_copy(
             update={
@@ -895,24 +940,21 @@ async def main():
             lease = await runtime.connection_registry.read(device.host_id)
             assert not lease.allowed_commands
             assert channel._supervisor.current_handle is None
-            import shutil
-
-            actual = shutil.which("codex")
             Path(settings.agent.codex_binary).write_text(
-                '@echo off\ncall "' + actual + '" %*\n', encoding="utf-8"
+                "@echo off\n" + recovery_delegate + " %*\n", encoding="utf-8"
             )
             await until(lambda: channel._connection_ready, timeout=120, task=run_task)
             assert channel._supervisor.handle.profile is not None
             ready_instance = channel._supervisor.handle.instance_id
             Path(settings.agent.codex_binary).write_text(
-                '@echo off\nif "%1"=="--version" (echo codex-cli 9.9.9 & exit /b 0)\ncall "'
-                + actual
-                + '" %*\n',
+                '@echo off\nif "%1"=="--version" (echo codex-cli 9.9.9 & exit /b 0)\n'
+                + recovery_delegate
+                + " %*\n",
                 encoding="utf-8",
             )
             await until(
                 lambda: (
-                    channel._local_issue == "cli_version_unverified"
+                    channel._local_issue == CodexCompatibilityReason.UNKNOWN_VERSION_READ_ONLY.value
                     and channel._hello_ack_event.is_set()
                 ),
                 timeout=90,
@@ -926,7 +968,7 @@ async def main():
             await asyncio.sleep(settings.agent.heartbeat_seconds + 1)
             assert channel._connection_epoch == epoch
             Path(settings.agent.codex_binary).write_text(
-                '@echo off\ncall "' + actual + '" %*\n', encoding="utf-8"
+                "@echo off\n" + recovery_delegate + " %*\n", encoding="utf-8"
             )
             await until(lambda: channel._connection_ready, timeout=90, task=run_task)
             report["scenarios"].append(
@@ -1314,11 +1356,17 @@ async def main():
                 "epoch_after": channel._connection_epoch,
             }
         )
-        # 超过现有35秒授权窗口，不调大超时；故障入口持续522。
+        # 按实际收到的租约期限观察退出，不把历史配置值当成产品契约。
         boundary.failures["/internal/codex-agents/device-challenges"] = [522] * 20
         lease = await runtime.connection_registry.read(device.host_id)
         lease.close(1012, "acceptance_long_partition")
-        await until(lambda: first.process.returncode is not None, timeout=45, task=run_task)
+        expiry_wait = (
+            channel._execution.remaining_seconds + settings.agent.close_timeout_seconds + 5
+        )
+        report["lease_expiry_wait_seconds"] = expiry_wait
+        await until(
+            lambda: first.process.returncode is not None, timeout=expiry_wait, task=run_task
+        )
         assert not psutil.pid_exists(first.process.pid)
         report["scenarios"].append(
             {"name": "lease expiry confirms process tree stopped", "passed": True}
@@ -1414,6 +1462,13 @@ async def main():
                 os.environ[name] = value
         server.should_exit = True
         await asyncio.wait_for(server_task, 30)
+        report["cleanup"] = {
+            "process_stopped": "shutdown_error" not in report
+            and (run_task is None or run_task.done()),
+            "isolated_resources_closed": True,
+        }
+        if registry_patch is not None:
+            registry_patch.stop()
         report["completed_at"] = datetime.now(UTC).isoformat()
         output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.cleanup()

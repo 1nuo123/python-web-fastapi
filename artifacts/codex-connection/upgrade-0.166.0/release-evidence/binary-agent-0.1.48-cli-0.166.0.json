@@ -1,0 +1,38 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.166.0",
+  "scenarios": [
+    {
+      "name": "packaged EXE recovers 520/522 and reaches server command-ready",
+      "passed": true,
+      "agent_pid": 41412
+    },
+    {
+      "name": "packaged EXE retries consumed ticket with fresh credentials",
+      "passed": true
+    },
+    {
+      "name": "packaged doctor uses configured CA and does not issue device credentials",
+      "passed": true,
+      "exit_code": 0
+    },
+    {
+      "name": "packaged duplicate run rejected by existing singleton lock",
+      "passed": true
+    },
+    {
+      "name": "actual Agent crash kills owned process tree; stale online projection invalidated",
+      "passed": true,
+      "owned_process_count": 2
+    }
+  ],
+  "acceptance_runner_sha256": "d34c73d399ffe6f8fb78e9dfa3bfb8bd405c83afef950e591a4115bf5da2d881",
+  "executable_sha256": "54ef6639a38cccf5d3e93166007c4656302773c15f11a2f5adb52c5fcf6807c1",
+  "ticket_reuse": 0,
+  "process_exit_code": 15,
+  "passed": true,
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:32:27.432874+00:00"
+}

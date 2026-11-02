@@ -37,8 +37,8 @@ from src.core.codex_contract.agent_protocol_contract import (
     CodexAgentStateSnapshot,
 )
 from src.core.codex_contract.connection_session_contract import (
-    CODEX_HISTORY_WINDOW_SUBPROTOCOL,
     CODEX_BOUNDED_CONTENT_SUBPROTOCOL,
+    CODEX_HISTORY_WINDOW_SUBPROTOCOL,
     CODEX_LEASE_CONTINUITY_SUBPROTOCOL,
     CodexConnectionShutdown,
     CodexConnectionTransportClosed,
@@ -46,7 +46,7 @@ from src.core.codex_contract.connection_session_contract import (
 )
 from src.core.exception_contract.http_fault_contract import HttpFaultException
 from src.core.http_contract.web_bundle_contract import ApplicationModuleName, WebBundle
-from src.domain.codex.codex_compatibility_policy import CodexCompatibilityDecision
+from src.domain.codex.codex_compatibility_policy import CodexCompatibilityResult
 from src.domain.codex.codex_error_code import CodexErrorCode
 from src.domain.codex.host_status import CodexHostStatus
 from src.infrastructure.codex.agent_device_authentication import (
@@ -565,13 +565,13 @@ class CodexAgentConnectRouteCatalog:
         async def observe(
             host_id: UUID,
             principal: AgentDevicePrincipal,
-            decision: CodexCompatibilityDecision,
+            compatibility: CodexCompatibilityResult,
         ) -> None:
             await asyncio.to_thread(
                 runtime.state_synchronizer.accept_compatibility,
                 host_id,
                 principal,
-                decision,
+                compatibility,
             )
 
         return observe

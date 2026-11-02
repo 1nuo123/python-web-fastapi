@@ -1,0 +1,20 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.166.0",
+  "scenarios": [
+    {
+      "name": "idle CLI identity change reselects profile; unknown version retains stable management; known version automatically recovers",
+      "passed": true
+    },
+    {
+      "name": "missing CLI retains authenticated management and automatically recovers same device",
+      "passed": true
+    }
+  ],
+  "acceptance_runner_sha256": "e75bf7c0cf40d9853a644ab0e60ba3c46c89e58663bc78615f85125ee272738c",
+  "passed": true,
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:09:18.509177+00:00"
+}

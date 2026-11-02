@@ -22,6 +22,7 @@ from src.infrastructure.codex_agent.agent_configuration import (
     AgentLocalBootstrapConnectionSettings,
     validate_public_endpoint_url,
 )
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 
 
 class AgentBootstrapBuildCommand(BaseModel):
@@ -238,8 +239,8 @@ class CodexAgentBootstrapCli:
         parser.add_argument("--development-origin")
         parser.add_argument("--local-origin")
         parser.add_argument("--agent-version", required=True)
-        parser.add_argument("--expected-codex-version", required=True)
-        parser.add_argument("--app-server-schema-digest", required=True)
+        parser.add_argument("--expected-codex-version")
+        parser.add_argument("--app-server-schema-digest")
         parser.add_argument("--enable-release", action="store_true")
         parser.add_argument("--release-repository-url")
         parser.add_argument("--repository-host", action="append", default=[])
@@ -251,6 +252,11 @@ class CodexAgentBootstrapCli:
         parser.add_argument("--trusted-root-file-name", default="root.json")
         parser.add_argument("--minimum-security-version")
         arguments = parser.parse_args(argv)
+        profile = AppServerManifestRegistry().recommended_manifest(arguments.expected_codex_version)
+        if arguments.app_server_schema_digest is not None and (
+            arguments.app_server_schema_digest != profile.detail.json_schema_bundle_sha256
+        ):
+            parser.error("bootstrap摘要必须匹配Registry中的已审核协议档案。")
         deployment_state: Literal["configured", "development", "local", "unconfigured"] = (
             "configured"
         )
@@ -267,8 +273,8 @@ class CodexAgentBootstrapCli:
             development_origin=arguments.development_origin,
             local_origin=arguments.local_origin,
             agent_version=arguments.agent_version,
-            expected_codex_version=arguments.expected_codex_version,
-            app_server_schema_digest=arguments.app_server_schema_digest,
+            expected_codex_version=profile.header.codex_version,
+            app_server_schema_digest=profile.detail.json_schema_bundle_sha256,
             release_enabled=arguments.enable_release,
             release_repository_url=arguments.release_repository_url,
             repository_host_allowlist=tuple(arguments.repository_host),

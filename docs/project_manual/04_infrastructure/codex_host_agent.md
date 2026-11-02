@@ -2,11 +2,11 @@
 
 ## 本地 Docker 启动流程
 
-本仓库当前唯一已审核的 Codex App Server 版本是 `0.145.0`。本机 Codex CLI 必须与该版本一致；`0.146.x` 没有对应审核 manifest，Agent 会被控制面拒绝。
+本次目标为 `0.166.0`，并保留 `0.145.0`、`0.162.0`、`0.163.0` 的审核档案。正式支持集由 `protocol/codex_app_server/*/manifest.json` 的审核状态决定；发行推荐仅由 `release.json` 指定。实际版本由进程监督器观测，Agent 版本、协议版本和 CLI 版本是三条独立事实。未知版本保留设备管理及已有数据查看，上游执行和读取需要审核依据。升级流程与发布门见 [协议维护](../../../protocol/codex_app_server/README.md)。
 
 1. 后端目录执行 `docker compose up -d`，确认 `app`、`postgres`、`redis`、`rabbitmq` 均为 healthy。
 2. 前端目录执行 `docker compose up -d`，确认 `frontend` 为 healthy，浏览器打开 `http://127.0.0.1:3000`。
-3. 确认 `codex --version` 输出 `codex-cli 0.145.0`。
+3. 确认 `codex --version`，运行版本须有已审核档案；安装入口默认读取发行推荐档案。
 4. 首次绑定或正式撤销后重新绑定时运行 `./scripts/codex/setup_local_agent.ps1`；不要手工把旧 `credential_id` 改成 `key_id`。
 5. 保持 Agent 的 `run` 命令持续运行，电脑状态变为“在线”后才能创建任务。
 
@@ -33,12 +33,12 @@ codex_binary = "codex"
 
 [protocol]
 agent_schema_version = "2.0"
-expected_codex_version = "0.145.0"
-app_server_schema_digest = "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109"
-allow_experimental_api = false
+expected_codex_version = "0.166.0" # 安装时推荐事实，不能覆盖实际观测
+app_server_schema_digest = "54d92f98bb4d078ea004d7865771c01b49494ed671a10e42287b6777331da464"
+allow_experimental_api = true # 旧字段兼容读取；实际能力由审核档案决定
 
 [app_server_security]
-# 该策略由 Agent 强制注入，控制面与浏览器不得覆盖。
+# Agent 本机基础策略；正常 thread/turn 还会解析并核对项目有效执行设置。
 approval_policy = "untrusted"
 approvals_reviewer = "user"
 sandbox_mode = "workspace-write"
@@ -50,8 +50,12 @@ root = "E:\\python_web_fastapi\\work"
 allow_write = true
 ```
 
-`app_server_security` 缺省时仍使用以上安全默认值。禁止改为 `never` 或
-`danger-full-access`；Agent 会拒绝控制面在 thread/turn 命令中附带审批或沙箱覆盖。
+`app_server_security` 缺省时使用以上基础值；该旧配置字段的 sandbox_mode 仍固定为
+`workspace-write`。正常创建、恢复和发送回合由 `ProjectExecutionSettings` 读取项目本机配置、
+已保存覆盖与组织限制，统一解析有效权限；网页提交的权限必须与 Agent 重新解析的结果一致，
+不一致时拒绝执行。项目可以在本机约束允许时继承或明确选择完全访问；工作区
+`allow_write=false` 仍要求只读。不要通过修改旧字段来设置项目权限。控制面仍不得在原始
+RPC 参数中直接指定审批、沙箱或本机路径。
 
 ## 启动与探针
 
@@ -63,13 +67,9 @@ allow_write = true
 .\scripts\codex\setup_local_agent.ps1
 ```
 
-脚本固定本地 Docker API、前端验证页、审核版 Codex 和 schema digest，并自动使用当前仓库作为工作区。浏览器批准设备后，脚本会保存 v2 配置和 current-user DPAPI 设备私钥。
+脚本默认使用开发 TLS API 和验证页，从 Registry 读取推荐审核版 Codex 和摘要，并自动使用当前仓库作为工作区。浏览器批准设备后，脚本会保存 v2 配置和 current-user DPAPI 设备私钥。
 
-只有排查脚本或接入非默认环境时才需要使用完整命令：
-
-```powershell
-uv run python -m src.cli.run_codex_host_agent --config "$env:LOCALAPPDATA\CodexRemoteAgent\agent.toml" setup --api-url "http://127.0.0.1:8000" --websocket-url "ws://127.0.0.1:8000/internal/codex-agents/connect" --display-name "ThinkPad" --workspace-root "E:\python_web_fastapi\work" --workspace-key "fastapi-work" --workspace-name "FastAPI Backend" --codex-version "0.145.0" --schema-digest "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109"
-```
+接入非默认环境时，通过 `setup_local_agent.ps1` 的 DeploymentProfile、ApiUrl、WebsocketUrl、VerificationUrl 和 CodexBinary 参数设置；协议档案和摘要仍由 Registry 读取。已绑定设备升级保留 host、key、workspaces 和状态库，不需要再次运行 setup。旧 expected_codex_version 不会覆盖实际观测。
 
 ### 日常启动
 
@@ -97,15 +97,19 @@ uv run python -m src.cli.probe_codex_app_server --codex-bin codex --workspace "E
 - Agent 进程重启：journal 中非终态 `executing/accepted` command 统一收敛为 `unknown`、`recovery_required=true`，不自动重跑可能已产生副作用的 mutation。
 - App Server 重启：旧 approval instance 失效并重建 snapshot，活动 turn 对外标记 unknown/interrupted。
 - 回滚 Phase 2：先停止 Agent，再关闭 FastAPI 新操作入口；保留本地 `state.sqlite` 供原 command id 核对。不得删除 journal 后自动重试非幂等命令。
+- CLI 升级回退应同时核对控制面、Agent 与实际 CLI 的审核支持集。旧 Agent 若不审核 `0.166.0`，为 Agent 指定已支持 CLI 的明确路径，例如已验证的 `0.1.47 + 0.163.0` 组合；不必更改全局 CLI。
+- 内部 MSI 拒绝直接降级，普通卸载会清理绑定及状态。已安装新版本后需要恢复旧实现时，使用未占用的更高 Agent 版本号制作和验收恢复包，经覆盖升级保留数据；不能把卸载重装当作无损回滚。本轮仅验证隔离运行组合，实际覆盖安装与生产回滚待部署环境验证。
 
 ## 运行时与发布核对
 
 - Python 运行依赖直接声明 `cryptography>=50.0.0` 与 `tuf>=6.0.0`；最终锁文件和 Docker 容器核对的 `cryptography` 版本为 `50.0.0`。
 - Docker 生产镜像包含 `protocol/`，因此 App Server manifest、method catalog 与冻结 schema digest 在容器内可读取。
-- JSON Schema bundle digest 为 `86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109`；TypeScript bundle digest 为 `125dea8051ad1d8ae9c9c527e30d1d6aada2965fd1e77771f7c18806c77a6724`。
+- JSON/TypeScript bundle digest、文件数量与方法目录由所选精确版本的 manifest 提供并经 Registry 校验；不要使用历史文档中的摘要代替当前档案。
 重新绑定前先停止旧 Agent，并从设置页完成正式撤销，再删除旧配置并重新运行一键脚本。脚本不会删除密钥、数据库或服务端设备记录。
 
 ## 真实回归结果
+
+以下为 2026-08-08 的历史记录，不表示本轮重新运行了其中的单元、全仓或浏览器测试。本轮 `0.166.0` 的真实 CLI、审批、最终产物及公开 HTTP 业务证据与未决条件见 [升级交付索引](../../../artifacts/codex-connection/upgrade-0.166.0/README.md)。
 
 ### 环境与消息闭环
 

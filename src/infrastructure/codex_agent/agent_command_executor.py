@@ -31,6 +31,7 @@ from src.core.codex_contract.agent_protocol_contract import (
     CodexAgentCommandResult,
 )
 from src.core.codex_contract.app_server_jsonrpc_contract import (
+    AppServerErrorKind,
     AppServerMessageTooLargeError,
     AppServerOverloadBudgetExceededError,
     AppServerRpcClientPort,
@@ -377,7 +378,9 @@ class AgentCommandExecutor:
             return
         except AppServerRpcError as exc:
             await self._cleanup_failed_worktree(worktree_context)
-            summary = AgentCommandResultSummary(outcome_code=f"rpc_error_{exc.error.code}")
+            kind = AppServerErrorKind.from_error_data(exc.error.data)
+            error_code = kind.value if kind is not None else str(exc.error.code)
+            summary = AgentCommandResultSummary(outcome_code=f"rpc_error_{error_code}")
             self._journal.mark_failed(str(command.command_id), result_summary=summary)
             await self._ack_sender(self._build_ack(command, "failed", replayed=False))
             await self._result_sender(
@@ -385,8 +388,8 @@ class AgentCommandExecutor:
                     command_id=command.command_id,
                     operation_id=command.operation_id,
                     outcome="failed",
-                    error_code=str(exc.error.code),
-                    error_message=exc.error.message,
+                    error_code=error_code,
+                    error_message=kind.description if kind is not None else exc.error.message[:512],
                 )
             )
             return

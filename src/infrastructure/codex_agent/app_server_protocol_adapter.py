@@ -8,6 +8,7 @@ from typing import Literal, cast
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from src.core.codex_contract.agent_history_window_contract import AgentHistoryWindowResult
+from src.core.codex_contract.app_server_jsonrpc_contract import AppServerErrorKind
 from src.core.codex_contract.app_server_product_contract import (
     APP_SERVER_PRODUCT_MAX_TEXT_CHARS,
     AppServerAgentMessageItem,
@@ -45,6 +46,7 @@ from src.core.codex_contract.thread_contract import (
     CODEX_THREAD_TITLE_MAX_LENGTH,
     CodexPlanStepStatus,
 )
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 
 APP_SERVER_RESPONSE_HISTORY_STATUS_FIELD = "historyStatus"
 APP_SERVER_RESPONSE_HISTORY_OMITTED = "omitted_too_large"
@@ -58,6 +60,16 @@ class AppServerUnknownItemTypeError(ValueError):
 
 class AppServerProtocolAdapter:
     """只映射产品 catalog 中已审核的通知字段。"""
+
+    def __init__(
+        self,
+        *,
+        codex_version: str | None = None,
+        manifest_registry: AppServerManifestRegistry | None = None,
+    ) -> None:
+        self._codex_version = codex_version
+        self._manifest_registry = manifest_registry or AppServerManifestRegistry()
+        self._rate_limit_enums: tuple[frozenset[str], frozenset[str]] | None = None
 
     def adapt_notification(
         self,
@@ -291,6 +303,11 @@ class AppServerProtocolAdapter:
                 reason_code=method.value,
                 error_code=reached_type,
             )
+        if method == AppServerNotificationName.ERROR:
+            error = params.get("error")
+            kind = AppServerErrorKind.from_error_data(error)
+            if kind is not None:
+                return AppServerWarningDetail(reason_code=kind.value, error_code=kind.value)
         error_code = self._read_optional_string(params.get("code"))
         return AppServerWarningDetail(reason_code=method.value, error_code=error_code)
 
@@ -420,31 +437,24 @@ class AppServerProtocolAdapter:
         self._validate_nullable_spend_control_snapshot(snapshot, "individualLimit")
         self._read_required_nullable_boolean(snapshot, "spendControlReached")
         plan_type = self._read_required_nullable_string(snapshot, "planType")
-        if plan_type not in {
-            None,
-            "free",
-            "go",
-            "plus",
-            "pro",
-            "prolite",
-            "team",
-            "self_serve_business_usage_based",
-            "business",
-            "enterprise_cbp_usage_based",
-            "enterprise",
-            "edu",
-            "unknown",
-        }:
+        if self._rate_limit_enums is None:
+            version = (
+                self._codex_version
+                or self._manifest_registry.recommended_manifest().header.codex_version
+            )
+            self._rate_limit_enums = (
+                self._manifest_registry.schema_string_enum(
+                    version, "AccountRateLimitsUpdatedNotification.json", "PlanType"
+                ),
+                self._manifest_registry.schema_string_enum(
+                    version, "AccountRateLimitsUpdatedNotification.json", "RateLimitReachedType"
+                ),
+            )
+        plan_types, reached_types = self._rate_limit_enums
+        if plan_type is not None and plan_type not in plan_types:
             raise ValueError("account/rateLimits/updated计划类型不在官方枚举内。")
         reached_type = self._read_required_nullable_string(snapshot, "rateLimitReachedType")
-        if reached_type not in {
-            None,
-            "rate_limit_reached",
-            "workspace_owner_credits_depleted",
-            "workspace_member_credits_depleted",
-            "workspace_owner_usage_limit_reached",
-            "workspace_member_usage_limit_reached",
-        }:
+        if reached_type is not None and reached_type not in reached_types:
             raise ValueError("account/rateLimits/updated额度状态不在官方枚举内。")
 
     def _validate_nullable_rate_limit_window(
@@ -552,7 +562,12 @@ class AppServerProtocolAdapter:
         error_message = None
         if isinstance(error, Mapping):
             error_mapping = cast(Mapping[str, JsonValue], error)
-            error_message = self._bounded_optional_text(error_mapping.get("message"), limit=512)
+            kind = AppServerErrorKind.from_error_data(dict(error_mapping))
+            error_message = (
+                kind.description
+                if kind is not None
+                else self._bounded_optional_text(error_mapping.get("message"), limit=512)
+            )
         items: list[AppServerProductTimelineItem] = []
         if isinstance(turn.get("productItems"), list):
             items.extend(
@@ -618,6 +633,14 @@ class AppServerProtocolAdapter:
             )
         if item_type == "contextCompaction":
             return AppServerContextCompactionItem(item_id=item_id)
+        if item_type == "imageGeneration":
+            # Both durable fileId and legacy inline result stay local. A notice
+            # preserves history identity without exposing payloads or paths.
+            return AppServerNoticeItem(
+                item_id=item_id,
+                label="imageGeneration",
+                text="此条目包含生成图片，请在本机 Codex 中查看。",
+            )
         if item_type == "plan":
             return AppServerPlanItem(
                 item_id=item_id,

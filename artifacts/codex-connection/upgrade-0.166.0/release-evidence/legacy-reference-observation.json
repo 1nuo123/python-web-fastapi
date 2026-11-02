@@ -1,0 +1,22 @@
+{
+  "bootstrap_reference_version": "0.145.0",
+  "bootstrap_reference_digest": "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109",
+  "observed_runtime_cli_version": "0.166.0",
+  "audited_digest_for_observed_version": "54d92f98bb4d078ea004d7865771c01b49494ed671a10e42287b6777331da464",
+  "ready_log_line": "2026-11-02 17:33:21,546 INFO Agent诊断 诊断码=agent.connection.recovered host_id=c469bd3f-6ea6-42cb-b328-6a5737496d89 App_Server代次=604978ff-6e02-4531-b1ba-2e3074429109 PID=57180 Codex版本=0.166.0 发生时间=2026-11-02T09:33:21.546639+00:00 attempt_id=f085807c-ec61-4934-8904-fe7867a6979a epoch=1 phase=running reason_code=ready duration_seconds=0.0 remaining_lease_seconds=59.855459690093994 execution_preserved=True",
+  "binary_e2e_report": "binary-agent-0.1.48-legacy-reference-0.145.0.json",
+  "original_runner_environment_label": "fixture reference version; actual runtime is recorded separately here",
+  "observation_log_sha256": "ee5e6a0adc02b0da1ef45070c4a67bd487099f38045eb8a8bab7c9338cf91590",
+  "cli_provenance": {
+    "requested": "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    "resolved_command": [
+      "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "9d563ee4e0441ff9d59d612013e0460ddf8e5709735c2d9f6b98b7ef8ca4eb42"
+      }
+    ]
+  }
+}

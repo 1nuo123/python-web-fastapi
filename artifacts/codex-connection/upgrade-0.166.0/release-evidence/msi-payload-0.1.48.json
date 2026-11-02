@@ -1,0 +1,31 @@
+{
+  "msi_sha256": "790324b343a0b9694d143cd13f42478f958947699fb43b903f3d0b49b48d6aaa",
+  "payload": [
+    {
+      "file_id": "AgentBootstrapFile",
+      "name": "agent-bootstrap.toml",
+      "sha256": "5d32935291ef1513923b95ab0f918d21b1a1c816646d69f243292493c1489ebd"
+    },
+    {
+      "file_id": "AgentExecutableFile",
+      "name": "codex-remote-agent.exe",
+      "sha256": "54ef6639a38cccf5d3e93166007c4656302773c15f11a2f5adb52c5fcf6807c1"
+    },
+    {
+      "file_id": "AgentStatePurgeScriptFile",
+      "name": "purge_agent_state.ps1",
+      "sha256": "b752f2b75fb0d0e3fc882d52b7aeb21e54415684b60a0516632eaa5dd35320c1"
+    },
+    {
+      "file_id": "AgentTaskRegistrationScriptFile",
+      "name": "register_task_scheduler.ps1",
+      "sha256": "313d66d69936acfb9f8f90a08cbcdc08ef9f6a1a70c2cec2a58bc9d6014d4ff2"
+    },
+    {
+      "file_id": "AgentTaskUnregistrationScriptFile",
+      "name": "unregister_task_scheduler.ps1",
+      "sha256": "938892805de7e44cf6c2372bad36ed705d44f18b15101d72c316f16b2abf1b52"
+    }
+  ],
+  "all_matched": true
+}

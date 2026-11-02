@@ -1,0 +1,76 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.166.0",
+  "scenarios": [
+    {
+      "name": "520/522 challenge-ticket-upgrade recovery",
+      "passed": true,
+      "faults": [
+        {
+          "path": "/internal/codex-agents/device-challenges",
+          "status": 520
+        },
+        {
+          "path": "/internal/codex-agents/connection-tickets",
+          "status": 522
+        },
+        {
+          "path": "/internal/codex-agents/connect",
+          "status": 520
+        },
+        {
+          "path": "/internal/codex-agents/connect",
+          "status": 401,
+          "reason": "ticket_expired"
+        }
+      ],
+      "pid": 15088,
+      "instance": "8e9d177f-f945-4c78-8a19-3a88afb3d893"
+    },
+    {
+      "name": "consumed connection ticket renews without re-enrollment",
+      "passed": true
+    },
+    {
+      "name": "slow real RPC keeps lease live; duplicate command replays journal",
+      "passed": true,
+      "upstream_calls": 1
+    },
+    {
+      "name": "inflight result survives disconnect and original ID never reruns RPC",
+      "passed": true,
+      "upstream_calls": 1
+    },
+    {
+      "name": "negotiated short disconnect retains process",
+      "passed": true,
+      "pid": 15088,
+      "epoch_before": 2,
+      "epoch_after": 3
+    },
+    {
+      "name": "lease expiry confirms process tree stopped",
+      "passed": true
+    },
+    {
+      "name": "long outage recovers without enrollment",
+      "passed": true
+    },
+    {
+      "name": "unnegotiated reconnect stops old execution",
+      "passed": true
+    },
+    {
+      "name": "revocation confirms stop then blocks without deleting key",
+      "passed": true
+    }
+  ],
+  "acceptance_runner_sha256": "d34c73d399ffe6f8fb78e9dfa3bfb8bd405c83afef950e591a4115bf5da2d881",
+  "lease_expiry_wait_seconds": 67.79330515861511,
+  "ticket_reuse": 0,
+  "passed": true,
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:15:41.694417+00:00"
+}

@@ -13,9 +13,8 @@ from pydantic import JsonValue
 from src.application.ports.codex_agent_revocation_signal_port import (
     CodexAgentRevocationSignalPort,
 )
-from src.core.codex_contract.agent_device_auth_contract import AgentDevicePrincipal
 from src.core.codex_contract.agent_content_contract import AgentContentBudgets
-from src.infrastructure.codex.codex_connection_session import CodexDuplexConnectionSession
+from src.core.codex_contract.agent_device_auth_contract import AgentDevicePrincipal
 from src.core.codex_contract.agent_protocol_contract import (
     CODEX_AGENT_PROTOCOL_VERSION,
     AgentConversationSnapshotDetail,
@@ -31,11 +30,14 @@ from src.core.codex_contract.agent_protocol_contract import (
 )
 from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentApprovalOpenedEventDetail,
+    AgentBoundedHelloAckV2Detail,
+    AgentBoundedHelloV2Detail,
     AgentCommandAckV2Detail,
     AgentCommandResultPayload,
     AgentCommandResultReference,
     AgentCommandResultV2Detail,
     AgentCommandV2Detail,
+    AgentContentReadCommandResult,
     AgentDiffChangedEventDetail,
     AgentEventAckV2Detail,
     AgentEventBatchV2Detail,
@@ -47,9 +49,6 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentHeartbeatV2Detail,
     AgentHelloAckV2Detail,
     AgentHelloV2Detail,
-    AgentBoundedHelloV2Detail,
-    AgentBoundedHelloAckV2Detail,
-    AgentContentReadCommandResult,
     AgentItemChangedEventDetail,
     AgentItemDeltaEventDetail,
     AgentPlanChangedEventDetail,
@@ -91,6 +90,8 @@ from src.domain.codex.agent_command_policy import AGENT_COMMAND_METHODS
 from src.domain.codex.codex_compatibility_policy import (
     CodexCompatibilityDecision,
     CodexCompatibilityPolicy,
+    CodexCompatibilityReason,
+    CodexCompatibilityResult,
     CodexCompatibilityTuple,
     CodexConnectionCompatibilityTuple,
 )
@@ -109,6 +110,7 @@ from src.infrastructure.codex.codex_connection_registry import (
     CodexConnectionLease,
     CodexConnectionRegistry,
 )
+from src.infrastructure.codex.codex_connection_session import CodexDuplexConnectionSession
 from src.infrastructure.codex.codex_host_actor import CodexHostActorRegistry
 from src.infrastructure.codex.codex_host_presence_adapter import CodexHostPresenceAdapter
 
@@ -132,7 +134,7 @@ AgentEventBatchObserver = Callable[
 AgentApprovalObserver = Callable[[CodexAgentApprovalOpened, AgentDevicePrincipal], Awaitable[None]]
 AgentDisconnectObserver = Callable[[UUID, AgentDevicePrincipal, datetime], Awaitable[None]]
 AgentCompatibilityObserver = Callable[
-    [UUID, AgentDevicePrincipal, CodexCompatibilityDecision], Awaitable[None]
+    [UUID, AgentDevicePrincipal, CodexCompatibilityResult], Awaitable[None]
 ]
 
 
@@ -342,14 +344,15 @@ class CodexAgentGatewayHandler:
         self._verify_bound_host(hello.host_id)
         if hello.agent_protocol_version != CODEX_AGENT_PROTOCOL_VERSION:
             raise ValueError("Agent v1协议版本不兼容。")
-        decision = self._evaluate_connection(
+        compatibility = self._evaluate_connection(
             codex_version=hello.codex_version,
             protocol_version=hello.agent_protocol_version,
             schema_digest=hello.app_server_schema_digest,
             capabilities=self._read_v1_capabilities(hello),
         )
+        decision = compatibility.decision
         await self._hello_observer(hello, self._principal)
-        await self._compatibility_observer(hello.host_id, self._principal, decision)
+        await self._compatibility_observer(hello.host_id, self._principal, compatibility)
         lease = await self._register(
             hello.host_id,
             sender,
@@ -377,7 +380,7 @@ class CodexAgentGatewayHandler:
         ):
             raise PermissionError("Agent 不支持账号执行租约，请安装新版 Agent。")
         host_id = UUID(self._principal.host_id)
-        decision = self._evaluate_connection(
+        compatibility = self._evaluate_connection(
             codex_version=hello.codex_version,
             protocol_version=CodexConnectionProtocolVersion.V2.value,
             schema_digest=hello.app_server_schema_digest,
@@ -385,7 +388,11 @@ class CodexAgentGatewayHandler:
         )
         if hello.app_server_state == "unavailable":
             self._allowed_commands = frozenset()
-            decision = CodexCompatibilityDecision.BLOCKED
+            compatibility = CodexCompatibilityResult(
+                decision=CodexCompatibilityDecision.BLOCKED,
+                reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
+            )
+        decision = compatibility.decision
         if self._content_budgets is not None:
             if not isinstance(hello, AgentBoundedHelloV2Detail):
                 raise ValueError("有界连接必须声明接收能力。")
@@ -438,7 +445,7 @@ class CodexAgentGatewayHandler:
             event_epoch=hello.agent_event_epoch,
         )
         await self._hello_observer(legacy_hello, self._principal)
-        await self._compatibility_observer(host_id, self._principal, decision)
+        await self._compatibility_observer(host_id, self._principal, compatibility)
         await sender.send(
             self._codec.encode_v2(
                 host_id=host_id,
@@ -535,7 +542,7 @@ class CodexAgentGatewayHandler:
         protocol_version: str,
         schema_digest: str | None,
         capabilities: frozenset[AppServerCapabilityCode],
-    ) -> CodexCompatibilityDecision:
+    ) -> CodexCompatibilityResult:
         result = self._compatibility_policy.evaluate_connection(
             CodexConnectionCompatibilityTuple(
                 codex_version=codex_version,
@@ -562,7 +569,7 @@ class CodexAgentGatewayHandler:
             self._allowed_commands |= frozenset({"workspace.settings"})
             if any(code.value.startswith("approval.") for code in capabilities):
                 self._allowed_commands |= frozenset({"approval.decision"})
-        return result.decision
+        return result
 
     async def _accept_v1(
         self,
@@ -1128,7 +1135,7 @@ class CodexAgentGatewayHandler:
         self,
         _host_id: UUID,
         _principal: AgentDevicePrincipal,
-        _decision: CodexCompatibilityDecision,
+        _compatibility: CodexCompatibilityResult,
     ) -> None:
         return None
 

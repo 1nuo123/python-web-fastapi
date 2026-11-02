@@ -1,0 +1,59 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.166.0",
+  "scenarios": [
+    {
+      "name": "520/522 challenge-ticket-upgrade recovery",
+      "passed": true,
+      "faults": [
+        {
+          "path": "/internal/codex-agents/device-challenges",
+          "status": 520
+        },
+        {
+          "path": "/internal/codex-agents/connection-tickets",
+          "status": 522
+        },
+        {
+          "path": "/internal/codex-agents/connect",
+          "status": 520
+        },
+        {
+          "path": "/internal/codex-agents/connect",
+          "status": 401,
+          "reason": "ticket_expired"
+        }
+      ],
+      "pid": 17496,
+      "instance": "56c07825-e3f9-43dc-ac83-6c85e3439c77"
+    },
+    {
+      "name": "consumed connection ticket renews without re-enrollment",
+      "passed": true
+    },
+    {
+      "name": "slow real RPC keeps lease live; duplicate command replays journal",
+      "passed": true,
+      "upstream_calls": 1
+    },
+    {
+      "name": "inflight result survives disconnect and original ID never reruns RPC",
+      "passed": true,
+      "upstream_calls": 1
+    },
+    {
+      "name": "negotiated short disconnect retains process",
+      "passed": true,
+      "pid": 17496,
+      "epoch_before": 2,
+      "epoch_after": 3
+    }
+  ],
+  "acceptance_runner_sha256": "e75bf7c0cf40d9853a644ab0e60ba3c46c89e58663bc78615f85125ee272738c",
+  "passed": false,
+  "error": "TimeoutError: 端到端条件未在截止时间内成立",
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-11-02T09:11:15.624377+00:00"
+}

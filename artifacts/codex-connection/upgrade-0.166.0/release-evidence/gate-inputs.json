@@ -1,0 +1,53 @@
+{
+  "implementation_digest": "a79e7d6f9cd436ce48718b888513e8332885f247cf9729965ee4c7511220250e",
+  "reports": [
+    {
+      "path": "artifacts\\codex-connection\\cli-0.145.0.json",
+      "sha256": "a2e065c6e22e85d8070be20d812231cadb5ffaf2fafdf08d3bdbd11c7df5ca25"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-0.145.0.json",
+      "sha256": "0a9e0b51744de38ec167349cbc73369808306492053d5de0ebe1b8cae634e6cc"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-extra-0.145.0.json",
+      "sha256": "354d1e1d96ec839ca20304b8cf4af5bc575e39b382d17f8ff46947faa8061980"
+    },
+    {
+      "path": "artifacts\\codex-connection\\cli-0.162.0.json",
+      "sha256": "06dbb4a80a8a581bd933703ab96afae84160d37b07fe7942a59bcc514377ca8a"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-0.162.0.json",
+      "sha256": "04b46de8fd4f97c9d46f70afa2176bb0f5148f96a9bbf0363517e7bf8f57d9ba"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-extra-0.162.0.json",
+      "sha256": "9752e3b2d3d8031dadf32240c43ad7140891725fb3fc236500988667a6b09b11"
+    },
+    {
+      "path": "artifacts\\codex-connection\\cli-0.163.0.json",
+      "sha256": "456ef1996a7868eee4092b738ab07127c44bb1e6498bcce95b475b76bd2b1c0f"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-0.163.0.json",
+      "sha256": "c77eb5a4fe9981bd3329a8b138e2902d5731cb8403115ec0614d4ac4169dece3"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-extra-0.163.0.json",
+      "sha256": "d080f68ecc31e010ff10568687bc52a9f01cdbaf40dd9654afc08fb1f7ac58cf"
+    },
+    {
+      "path": "artifacts\\codex-connection\\cli-0.166.0.json",
+      "sha256": "d216cb0c7d126f33f719a21a06258fcca7fc29c43c9ad022c516faf1dce5c1e9"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-0.166.0.json",
+      "sha256": "3ca06b0f9452d6da3c22e016102e95201b2e89b8e7d50540549e771eb06baf2b"
+    },
+    {
+      "path": "artifacts\\codex-connection\\approvals-extra-0.166.0.json",
+      "sha256": "c373d2b37a815d7f95d55628aecbdfd1e397e1c796f117619a07cc7f0601d5e8"
+    }
+  ]
+}
