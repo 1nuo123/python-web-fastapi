@@ -31,6 +31,10 @@ DEVICE_CHALLENGE_PATH = "/internal/codex-agents/device-challenges"
 DEVICE_CONNECTION_TICKET_PATH = "/internal/codex-agents/connection-tickets"
 
 
+class AgentBindingReleased(PermissionError):
+    """控制面明确声明设备身份已不存在，区别于网络、网关或一般鉴权失败。"""
+
+
 class AgentConnectionTicketProvider(AgentConnectionTicketProviderPort):
     """组合服务端挑战与本机设备签名，不拥有 HTTP client 生命周期。"""
 
@@ -44,30 +48,6 @@ class AgentConnectionTicketProvider(AgentConnectionTicketProviderPort):
         self._client = client
         self._control_plane_api_url = control_plane_api_url.rstrip("/") + "/"
         self._key_store = key_store
-
-    async def binding_is_active(self, *, host_id: UUID, key_id: UUID) -> bool:
-        """只有服务端明确拒绝旧身份才视为释放；网络或其它错误保持未知。"""
-        response = await self._client.post(
-            urljoin(self._control_plane_api_url, DEVICE_CHALLENGE_PATH.lstrip("/")),
-            json=DeviceChallengeIssueRequestEnvelope(
-                header=DeviceChallengeRequestHeader(request_id=uuid4()),
-                detail=DeviceChallengeIssueRequest(host_id=host_id, key_id=key_id),
-            ).model_dump(mode="json"),
-        )
-        if response.status_code == 404:
-            payload = response.json()
-            # 不把代理 404 或配置错误误判为已释放绑定。
-            from src.domain.codex.codex_error_code import CodexErrorCode
-
-            header = payload.get("header") if isinstance(payload, dict) else None
-            if (
-                isinstance(header, dict)
-                and header.get("code") == CodexErrorCode.DEVICE_CHALLENGE_INVALID.value
-            ):
-                return False
-        response.raise_for_status()
-        DeviceChallengeIssue.model_validate(response.json())
-        return True
 
     async def issue(self, *, host_id: UUID, key_id: UUID) -> AgentConnectionTicketResponse:
         proof = await self.prove(host_id=host_id, key_id=key_id)
@@ -101,6 +81,8 @@ class AgentConnectionTicketProvider(AgentConnectionTicketProviderPort):
         )
         self._require_success(challenge_response)
         challenge = DeviceChallengeIssue.model_validate(challenge_response.json())
+        if (challenge.host_id, challenge.key_id) != (host_id, key_id):
+            raise PermissionError("设备挑战与本机已绑定的身份不匹配。")
         started = time.monotonic()
         signature = await asyncio.to_thread(
             self._key_store.sign,
@@ -138,5 +120,7 @@ class AgentConnectionTicketProvider(AgentConnectionTicketProviderPort):
             if code == CodexErrorCode.DEVICE_CHALLENGE_EXPIRED.value:
                 raise ConnectionError("设备挑战过期，下轮重新签发。")
             if code == CodexErrorCode.DEVICE_CHALLENGE_INVALID.value:
+                if response.status_code == 404:
+                    raise AgentBindingReleased("控制面已释放设备绑定。")
                 raise PermissionError("控制面明确拒绝设备身份或签名。")
         response.raise_for_status()

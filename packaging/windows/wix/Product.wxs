@@ -36,6 +36,9 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="ARPCOMMENTS" Value="连接本机 Codex 与受信任的远程控制网站。" />
     <Property Id="REBOOT" Value="ReallySuppress" />
+    <Property Id="AgentProfile" Value="$(var.DeploymentProfile)" />
+    <Property Id="AgentTaskPaused" Value="no" />
+    <CustomAction Id="ReadAgentTaskState" Script="jscript" ScriptSourceFile="$(sys.SOURCEFILEDIR)\read_task_state.js" Execute="immediate" Impersonate="yes" Return="check" />
     <CustomAction Id="LaunchAgentSetup" FileRef="AgentExecutableFile" Execute="immediate" Return="asyncNoWait" Impersonate="yes" ExeCommand="--deployment-profile $(var.DeploymentProfile) --config &quot;[INSTALLFOLDER]agent.toml&quot; --bootstrap &quot;[INSTALLFOLDER]agent-bootstrap.toml&quot; launch settings" />
 
     <?if $(var.DeploymentProfile) = development ?>
@@ -59,12 +62,13 @@
       <ComponentRef Id="ApplicationShortcuts" />
     </Feature>
 
-    <CustomAction Id="RegisterAgentTask" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="yes" Return="check" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]register_task_scheduler.ps1&quot; -InstallRoot &quot;[INSTALLFOLDER].&quot; -DeploymentProfile $(var.DeploymentProfile)" />
+    <CustomAction Id="RegisterAgentTask" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="yes" Return="check" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]register_task_scheduler.ps1&quot; -InstallRoot &quot;[INSTALLFOLDER].&quot; -DeploymentProfile $(var.DeploymentProfile) -PreservePause [AgentTaskPaused]" />
     <CustomAction Id="RollbackAgentTask" Directory="INSTALLFOLDER" Execute="rollback" Impersonate="yes" Return="ignore" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]unregister_task_scheduler.ps1&quot; -InstallRoot &quot;[INSTALLFOLDER].&quot; -DeploymentProfile $(var.DeploymentProfile)" />
     <CustomAction Id="UnregisterAgentTask" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="yes" Return="check" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]unregister_task_scheduler.ps1&quot; -InstallRoot &quot;[INSTALLFOLDER].&quot; -DeploymentProfile $(var.DeploymentProfile)" />
     <CustomAction Id="PurgeAgentState" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="yes" Return="check" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]purge_agent_state.ps1&quot; -InstallRoot &quot;[INSTALLFOLDER].&quot; -DeploymentProfile $(var.DeploymentProfile)" />
 
     <InstallExecuteSequence>
+      <Custom Action="ReadAgentTaskState" Before="InstallInitialize" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="LaunchAgentSetup" After="InstallFinalize" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND UILevel &gt;= 3 AND NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="RollbackAgentTask" Before="RegisterAgentTask" Condition="(NOT Installed) AND NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="RegisterAgentTask" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />

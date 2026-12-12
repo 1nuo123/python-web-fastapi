@@ -80,16 +80,10 @@ class CodexCompatibilityResult(BaseModel):
 class CodexCompatibilityPolicy:
     """只依据已审核 manifest 进行 fail-closed 决策。"""
 
-    def __init__(
-        self,
-        manifests: tuple[AppServerSchemaManifestEnvelope, ...],
-        *,
-        minimum_codex_version: str,
-        blocked_codex_versions: tuple[str, ...],
-    ) -> None:
-        self._manifests = {manifest.header.codex_version: manifest for manifest in manifests}
-        self._minimum_codex_version = parse_agent_release_version(minimum_codex_version)
-        self._blocked_codex_versions = frozenset(blocked_codex_versions)
+    def __init__(self, manifest: AppServerSchemaManifestEnvelope) -> None:
+        self._manifest = manifest
+        self._release_version = parse_agent_release_version(manifest.header.codex_version)
+        self._methods = {policy.method: policy for policy in manifest.detail.method_catalog}
 
     def evaluate(self, compatibility: CodexCompatibilityTuple) -> CodexCompatibilityResult:
         """计算目标方法是否允许执行。"""
@@ -106,16 +100,7 @@ class CodexCompatibilityPolicy:
             # READ_ONLY describes access to existing product data, never an
             # unreviewed upstream RPC grant, even for a method named "read".
             return connection.model_copy(update={"decision": CodexCompatibilityDecision.BLOCKED})
-        assert compatibility.codex_version is not None
-        manifest = self._manifests[compatibility.codex_version]
-        method_policy = next(
-            (
-                policy
-                for policy in manifest.detail.method_catalog
-                if policy.method == compatibility.method
-            ),
-            None,
-        )
+        method_policy = self._methods.get(compatibility.method)
         if method_policy is None:
             return CodexCompatibilityResult(
                 decision=CodexCompatibilityDecision.BLOCKED,
@@ -150,25 +135,24 @@ class CodexCompatibilityPolicy:
                 decision=CodexCompatibilityDecision.BLOCKED,
                 reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
             )
-        version_boundary = self._evaluate_version_boundary(compatibility.codex_version)
-        if version_boundary is not None:
-            return version_boundary
-        manifest = self._manifests.get(compatibility.codex_version)
-        if manifest is None:
+        manifest = self._manifest
+        if compatibility.codex_version != manifest.header.codex_version:
+            try:
+                older = parse_agent_release_version(compatibility.codex_version) < self._release_version
+            except ValueError:
+                older = False
+            if older:
+                return CodexCompatibilityResult(
+                    decision=CodexCompatibilityDecision.UPGRADE_REQUIRED,
+                    reason=CodexCompatibilityReason.VERSION_BELOW_MINIMUM,
+                )
             return CodexCompatibilityResult(
-                # Retain device management and previously saved product data.
-                # No upstream methods are granted without an audited schema.
                 decision=CodexCompatibilityDecision.READ_ONLY,
                 reason=CodexCompatibilityReason.UNKNOWN_VERSION_READ_ONLY,
             )
-        if manifest.header.review_status == AppServerSchemaReviewStatus.BLOCKED:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.BLOCKED,
-                reason=CodexCompatibilityReason.MANIFEST_NOT_APPROVED,
-            )
         if manifest.header.review_status != AppServerSchemaReviewStatus.APPROVED:
             return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.READ_ONLY,
+                decision=CodexCompatibilityDecision.BLOCKED,
                 reason=CodexCompatibilityReason.MANIFEST_NOT_APPROVED,
             )
         if (
@@ -194,22 +178,3 @@ class CodexCompatibilityPolicy:
             decision=CodexCompatibilityDecision.COMPATIBLE,
             reason=CodexCompatibilityReason.SUPPORTED,
         )
-
-    def _evaluate_version_boundary(self, codex_version: str) -> CodexCompatibilityResult | None:
-        """仅处理显式封禁与最低安全版本，未知版本留给能力边界降级。"""
-
-        if codex_version in self._blocked_codex_versions:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.BLOCKED,
-                reason=CodexCompatibilityReason.VERSION_BLOCKED,
-            )
-        try:
-            parsed_version = parse_agent_release_version(codex_version)
-        except ValueError:
-            return None
-        if parsed_version < self._minimum_codex_version:
-            return CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.UPGRADE_REQUIRED,
-                reason=CodexCompatibilityReason.VERSION_BELOW_MINIMUM,
-            )
-        return None

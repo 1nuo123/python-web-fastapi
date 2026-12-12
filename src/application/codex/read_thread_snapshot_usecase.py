@@ -214,7 +214,7 @@ class ReadCodexThreadSnapshotUsecase:
                     items=[],
                     history_status=CodexThreadHistoryStatus.OMITTED_TOO_LARGE,
                 )
-            # Codex 0.145 can acknowledge a brand-new thread before its rollout
+            # Codex can acknowledge a brand-new thread before its rollout
             # is loadable by thread/read. The control-plane index is still the
             # authoritative identity; expose an empty timeline until the first
             # turn materializes the rollout instead of returning a 500.

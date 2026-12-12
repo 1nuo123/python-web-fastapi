@@ -34,6 +34,9 @@
         "thread.read",
         "thread.start",
         "thread.resume",
+        "thread.name_set",
+        "thread.archive",
+        "thread.unarchive",
         "thread.delete",
         "thread.compact",
         "turn.start",
@@ -83,10 +86,18 @@
       "enum": [
         "initialize",
         "model/list",
+        "account/read",
+        "config/read",
+        "configRequirements/read",
         "thread/list",
         "thread/read",
+        "thread/turns/list",
+        "thread/items/list",
         "thread/start",
         "thread/resume",
+        "thread/name/set",
+        "thread/archive",
+        "thread/unarchive",
         "thread/delete",
         "thread/compact/start",
         "turn/start",
@@ -180,7 +191,6 @@
       "description": "schema 快照的审核状态。",
       "enum": [
         "approved",
-        "deprecated",
         "blocked"
       ],
       "title": "AppServerSchemaReviewStatus",
@@ -220,6 +230,47 @@
           "minItems": 1,
           "title": "Generator Commands",
           "type": "array"
+        },
+        "generator_binary_path": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generator Binary Path"
+        },
+        "generator_binary_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generator Binary Sha256"
+        },
+        "generator_binary_source": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Generator Binary Source"
         },
         "json_schema_file_count": {
           "exclusiveMinimum": 0,
@@ -282,6 +333,22 @@
           "title": "Supported Agent Protocol Versions",
           "type": "array"
         },
+        "adapter_revision": {
+          "const": "1",
+          "default": "1",
+          "title": "Adapter Revision",
+          "type": "string"
+        },
+        "history_strategy": {
+          "const": "items_page",
+          "title": "History Strategy",
+          "type": "string"
+        },
+        "allow_experimental_api": {
+          "default": true,
+          "title": "Allow Experimental Api",
+          "type": "boolean"
+        },
         "capabilities": {
           "items": {
             "$ref": "#/$defs/AppServerCapabilityDetail"
@@ -317,6 +384,7 @@
         "approval_response_requirements",
         "confirmation_response_expected",
         "supported_agent_protocol_versions",
+        "history_strategy",
         "capabilities",
         "method_catalog",
         "license_notice_path"

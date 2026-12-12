@@ -30,6 +30,7 @@ from src.infrastructure.codex_agent.agent_connection_ticket_provider import (
     AgentConnectionTicketProvider,
 )
 from src.infrastructure.codex_agent.agent_setup import CodexAgentSetupUsecase, WindowsEnrollmentUi
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.windows_dpapi_device_key_store import (
     WindowsDpapiDeviceKeyStore,
     WindowsCurrentUserAclEnforcer,
@@ -298,6 +299,7 @@ async def main() -> None:
                         issued=None,
                     )
                 )
+                profile = AppServerManifestRegistry().recommended_manifest()
                 settings = await setup.execute(
                     config_path=config_path,
                     api_url=origin,
@@ -306,9 +308,9 @@ async def main() -> None:
                     display_name="E2E isolated computer",
                     platform="windows",
                     workspace=None,
-                    expected_codex_version="0.145.0",
+                    expected_codex_version=profile.header.codex_version,
                     agent_version="0.1.40",
-                    schema_digest="0" * 64,
+                    schema_digest=profile.detail.json_schema_bundle_sha256,
                 )
                 assert settings.agent.host_id == host_id and settings.agent.key_id == key_id
                 assert attempts.read() is None and config_path.is_file()

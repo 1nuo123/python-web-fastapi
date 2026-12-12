@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from functools import cached_property
 from pathlib import Path
 
+from src.core.codex_contract.agent_release_manifest_contract import parse_agent_release_version
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerSchemaManifestEnvelope,
     AppServerSchemaReviewStatus,
@@ -23,7 +25,7 @@ class AppServerManifestValidationError(ValueError):
 
 
 class AppServerManifestRegistry:
-    """加载、校验并向运行时提供只读兼容矩阵。"""
+    """每个运行实例仅校验一次发布档案。旧目录、手工版本参数不能扩展准入范围。"""
 
     def __init__(self, protocol_root: str | Path | None = None) -> None:
         bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
@@ -31,34 +33,50 @@ class AppServerManifestRegistry:
             Path(protocol_root) if protocol_root else bundle_root / "protocol/codex_app_server"
         )
 
-    def select(self, codex_version: str) -> AppServerSchemaManifestEnvelope | None:
-        """版本是精确档案定位；未审核版本保留管理连接，不授予执行能力。"""
-        return next(
-            (
-                manifest
-                for manifest in self.load_manifests()
-                if manifest.header.codex_version == codex_version
-                and manifest.header.review_status == AppServerSchemaReviewStatus.APPROVED
-            ),
-            None,
+    @cached_property
+    def release_version(self) -> str:
+        release = json.loads((self._protocol_root / "release.json").read_bytes())
+        if not isinstance(release, dict) or set(release) != {"recommended_codex_version"}:
+            raise AppServerManifestValidationError("App Server发行配置无效。")
+        version = release["recommended_codex_version"]
+        if not isinstance(version, str):
+            raise AppServerManifestValidationError("App Server需要精确版本。")
+        parse_agent_release_version(version)
+        return version
+
+    @cached_property
+    def _manifest(self) -> AppServerSchemaManifestEnvelope:
+        directory = self._protocol_root / self.release_version
+        manifest = AppServerSchemaManifestEnvelope.model_validate_json(
+            (directory / "manifest.json").read_bytes()
         )
+        if manifest.header.codex_version != self.release_version:
+            raise AppServerManifestValidationError("App Server manifest版本与发行配置不一致。")
+        detail = manifest.detail
+        for name, count, digest in (
+            ("json-schema", detail.json_schema_file_count, detail.json_schema_bundle_sha256),
+            ("typescript", detail.typescript_file_count, detail.typescript_bundle_sha256),
+        ):
+            if self._bundle(directory / name) != (count, digest):
+                raise AppServerManifestValidationError(f"App Server {name}数量或摘要不匹配。")
+        return manifest
+
+    def select(self, codex_version: str) -> AppServerSchemaManifestEnvelope | None:
+        if codex_version != self.release_version:
+            return None
+        if self._manifest.header.review_status != AppServerSchemaReviewStatus.APPROVED:
+            return None
+        return self._manifest
 
     def recommended_manifest(
         self, codex_version: str | None = None
     ) -> AppServerSchemaManifestEnvelope:
-        """发行推荐只引用版本；审核事实始终由目标 manifest 提供。"""
-        if codex_version is None:
-            recommendation = json.loads((self._protocol_root / "release.json").read_bytes())
-            if not isinstance(recommendation, dict) or set(recommendation) != {
-                "recommended_codex_version"
-            }:
-                raise AppServerManifestValidationError("App Server发行推荐配置无效。")
-            codex_version = recommendation["recommended_codex_version"]
-        if not isinstance(codex_version, str):
-            raise AppServerManifestValidationError("App Server推荐版本必须是精确版本字符串。")
-        manifest = self.select(codex_version)
+        """显式传入的版本仅用于断言，不能覆盖发行配置。"""
+        manifest = self.select(self.release_version if codex_version is None else codex_version)
         if manifest is None:
-            raise AppServerManifestValidationError("App Server推荐版本尚未审核。")
+            raise AppServerManifestValidationError(
+                f"需要已审核的 Codex CLI {self.release_version}。"
+            )
         return manifest
 
     def schema_string_enum(
@@ -82,10 +100,8 @@ class AppServerManifestRegistry:
     def evaluate_runtime(
         self, compatibility: CodexConnectionCompatibilityTuple
     ) -> CodexCompatibilityResult:
-        """本机诊断复用兼容策略；控制面仍叠加其部署版本边界。"""
-        return self.build_policy(
-            minimum_codex_version="0.0.0", blocked_codex_versions=[]
-        ).evaluate_connection(compatibility)
+        """诊断、连接握手和控制面使用同一版本规则。"""
+        return self.build_policy().evaluate_connection(compatibility)
 
     def matches_runtime_schema(self, codex_version: str, directory: Path) -> bool:
         """原始摘要仍校验发布物完整性；运行生成器的 JSON 键顺序不改变协议。"""
@@ -99,65 +115,16 @@ class AppServerManifestRegistry:
 
         return documents(frozen) == documents(directory)
 
-    def load_manifests(self) -> tuple[AppServerSchemaManifestEnvelope, ...]:
-        """读取所有版本目录并验证精确版本与 schema digest。"""
-
-        manifests: list[AppServerSchemaManifestEnvelope] = []
-        if not self._protocol_root.is_dir():
-            raise AppServerManifestValidationError("App Server协议根目录不存在。")
-        for manifest_path in sorted(self._protocol_root.glob("*/manifest.json")):
-            manifest = AppServerSchemaManifestEnvelope.model_validate_json(
-                manifest_path.read_text(encoding="utf-8")
-            )
-            version_directory = manifest_path.parent
-            if version_directory.name != manifest.header.codex_version:
-                raise AppServerManifestValidationError("App Server manifest版本与目录名不一致。")
-            schema_directory = version_directory / "json-schema"
-            actual_digest = self.calculate_directory_digest(schema_directory)
-            if actual_digest != manifest.detail.json_schema_bundle_sha256:
-                raise AppServerManifestValidationError(
-                    f"App Server schema digest不匹配：{manifest.header.codex_version}。"
-                )
-            if (
-                len(tuple(schema_directory.rglob("*.json")))
-                != manifest.detail.json_schema_file_count
-            ):
-                raise AppServerManifestValidationError("App Server JSON schema文件数量不匹配。")
-            typescript_directory = version_directory / "typescript"
-            if (
-                len(tuple(typescript_directory.rglob("*.ts")))
-                != manifest.detail.typescript_file_count
-            ):
-                raise AppServerManifestValidationError("App Server TypeScript文件数量不匹配。")
-            if manifest.detail.typescript_file_count:
-                if (
-                    self.calculate_directory_digest(typescript_directory)
-                    != manifest.detail.typescript_bundle_sha256
-                ):
-                    raise AppServerManifestValidationError("App Server TypeScript digest不匹配。")
-            manifests.append(manifest)
-        if not manifests:
-            raise AppServerManifestValidationError("没有可加载的App Server manifest。")
-        return tuple(manifests)
-
-    def build_policy(
-        self,
-        *,
-        minimum_codex_version: str,
-        blocked_codex_versions: list[str],
-    ) -> CodexCompatibilityPolicy:
-        """使用已验证 manifest 和运行时版本边界构造兼容策略。"""
-
-        return CodexCompatibilityPolicy(
-            self.load_manifests(),
-            minimum_codex_version=minimum_codex_version,
-            blocked_codex_versions=tuple(blocked_codex_versions),
-        )
+    def build_policy(self) -> CodexCompatibilityPolicy:
+        return CodexCompatibilityPolicy(self._manifest)
 
     def calculate_directory_digest(self, directory: str | Path) -> str:
         """按相对 POSIX 路径和原始字节计算稳定 SHA-256。"""
 
-        root = Path(directory)
+        return self._bundle(Path(directory))[1]
+
+    @staticmethod
+    def _bundle(root: Path) -> tuple[int, str]:
         if not root.is_dir():
             raise AppServerManifestValidationError("App Server schema目录不存在。")
         files = sorted(
@@ -172,4 +139,4 @@ class AppServerManifestRegistry:
             digest.update(b"\0")
             digest.update(path.read_bytes())
             digest.update(b"\0")
-        return digest.hexdigest()
+        return len(files), digest.hexdigest()

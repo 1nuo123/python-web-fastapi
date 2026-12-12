@@ -13,6 +13,7 @@ from src.core.codex_contract.agent_release_manifest_contract import (
     CodexAgentReleaseManifestEnvelope,
     parse_agent_release_version,
 )
+from src.infrastructure.codex_agent.agent_deployment_profile import AgentDeploymentProfile
 from src.infrastructure.codex_agent.agent_release_runtime import CodexAgentReleaseRuntime
 from src.infrastructure.process.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
@@ -73,11 +74,13 @@ class CodexAgentUpdateHealthCheck:
         config_path: Path,
         bootstrap_path: Path,
         timeout_seconds: int,
+        deployment_profile: AgentDeploymentProfile = AgentDeploymentProfile.PRODUCTION,
         subprocess_launcher: WindowsSubprocessLauncher | None = None,
     ) -> None:
         self._config_path = config_path
         self._bootstrap_path = bootstrap_path
         self._timeout_seconds = timeout_seconds
+        self._deployment_profile = deployment_profile
         self._subprocess_launcher = subprocess_launcher or WindowsSubprocessLauncher()
 
     async def __call__(self, record: ArtifactActivationRecord) -> bool:
@@ -90,6 +93,8 @@ class CodexAgentUpdateHealthCheck:
             WindowsSubprocessRequest(
                 argv=(
                     str(record.staged_path),
+                    "--deployment-profile",
+                    self._deployment_profile.value,
                     "--config",
                     str(self._config_path),
                     "--bootstrap",

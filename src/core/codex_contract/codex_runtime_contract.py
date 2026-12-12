@@ -122,8 +122,6 @@ class CodexRuntimeSettings(BaseModel):
     codex_authority_recovery_v2: bool = False
     allow_legacy_agent_bearer: bool = False
     allow_experimental_app_server_api: bool = False
-    minimum_codex_version: str = Field(min_length=1, max_length=64)
-    blocked_codex_versions: list[str] = Field(default_factory=list)
     agent_release_version: str = Field(min_length=1, max_length=64)
     agent_release_distribution_mode: CodexAgentReleaseDistributionMode
     agent_release_artifact_sha256: str = Field(min_length=64, max_length=64)
@@ -149,15 +147,6 @@ class CodexRuntimeSettings(BaseModel):
             raise ValueError("执行许可必须覆盖至少两个心跳周期。")
         if self.agent_outgoing_queue_max_bytes < self.max_agent_frame_bytes * 2:
             raise ValueError("发送字节容量必须保留控制帧空间。")
-        minimum_codex_version = parse_agent_release_version(self.minimum_codex_version)
-        blocked_codex_versions = tuple(self.blocked_codex_versions)
-        if len(blocked_codex_versions) != len(set(blocked_codex_versions)):
-            raise ValueError("blocked_codex_versions 不允许重复版本。")
-        if self.minimum_codex_version in blocked_codex_versions:
-            raise ValueError("最低 Codex 版本不能同时被封禁。")
-        for version in blocked_codex_versions:
-            if parse_agent_release_version(version) < minimum_codex_version:
-                raise ValueError("低于最低 Codex 版本的版本无需重复封禁。")
         parse_agent_release_version(self.agent_release_version)
         parse_agent_release_version(self.agent_release_minimum_security_version)
         if parse_agent_release_version(

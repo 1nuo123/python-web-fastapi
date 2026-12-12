@@ -61,6 +61,10 @@ CODEX_PARENT_PROCESS_VARIABLES: Final = frozenset(
 UNBOUND_AGENT_DIAGNOSTIC_HOST_ID: Final = "unbound"
 
 
+class AppServerIncompatibleError(RuntimeError):
+    """CLI 已被识别，但不允许启动该版本的 App Server。"""
+
+
 class CodexProcessSupport:
     """Codex 子进程入口、环境与 Windows transport 的共享支持。"""
 
@@ -75,41 +79,45 @@ class CodexProcessSupport:
 
     @staticmethod
     def resolve_command(codex_binary: str) -> tuple[str, ...]:
-        """冻结 Codex 入口；Windows npm shim 直接解析为 node 脚本。"""
+        """冻结 Codex 入口，优先使用 npm 当前平台的原生文件。"""
 
         resolved = shutil.which(codex_binary)
-        if (
-            resolved is None
-            and os.name == "nt"
-            and codex_binary.casefold() in {"codex", "codex.exe"}
-        ):
+        if resolved is None and os.name == "nt" and codex_binary.casefold() in {"codex", "codex.exe"}:
             appdata = os.environ.get("APPDATA")
             if appdata:
-                package = Path(appdata) / "npm" / "node_modules" / "@openai" / "codex"
-                native = (
-                    package
-                    / "node_modules"
-                    / "@openai"
-                    / "codex-win32-x64"
-                    / "vendor"
-                    / "x86_64-pc-windows-msvc"
-                    / "bin"
-                    / "codex.exe"
+                native = CodexProcessSupport._npm_native(
+                    Path(appdata) / "npm" / "node_modules" / "@openai" / "codex"
                 )
-                if native.is_file():
-                    resolved = str(native)
+                if native:
+                    return (str(native),)
         if resolved is None:
             raise FileNotFoundError(f"找不到Codex可执行入口：{codex_binary}")
         resolved_path = Path(resolved)
         npm_entry = resolved_path.parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
         if not npm_entry.is_file() and resolved_path.parent.name == ".bin":
             npm_entry = resolved_path.parent.parent / "@openai" / "codex" / "bin" / "codex.js"
-        if resolved_path.suffix.casefold() in {".cmd", ".bat"} and npm_entry.is_file():
+        if resolved_path.suffix.casefold() in {".cmd", ".bat", ".ps1"} and npm_entry.is_file():
+            native = CodexProcessSupport._npm_native(npm_entry.parent.parent)
+            if native:
+                return (str(native),)
             node_binary = shutil.which("node")
             if node_binary is None:
                 raise FileNotFoundError("Codex npm入口存在，但找不到Node.js。")
             return node_binary, str(npm_entry)
         return (resolved,)
+
+    @staticmethod
+    def _npm_native(package: Path) -> Path | None:
+        # npm may install the platform dependency inside the CLI or hoist it.
+        arch = os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE", "")
+        arm = arch.casefold() == "arm64"
+        alias = "codex-win32-arm64" if arm else "codex-win32-x64"
+        target = "aarch64-pc-windows-msvc" if arm else "x86_64-pc-windows-msvc"
+        for base in (package / "node_modules" / "@openai" / alias, package.parent / alias, package):
+            native = base / "vendor" / target / "bin" / "codex.exe"
+            if native.is_file():
+                return native
+        return None
 
     @staticmethod
     def close_windows_subprocess_transport(process: asyncio.subprocess.Process) -> None:
@@ -162,23 +170,51 @@ class AppServerProcessSupervisor:
         self._subprocess_launcher = subprocess_launcher or WindowsSubprocessLauncher()
         self._manifest_registry = manifest_registry or AppServerManifestRegistry()
         self._handle: AppServerProcessHandle | None = None
+        self.observed_version: str | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._process_job: WindowsProcessJob | None = None
         self._stop_lock = asyncio.Lock()
         self._entry_signature: tuple[tuple[str, int, int], ...] = ()
 
     def entry_changed(self) -> bool:
-        return self._entry_signature != self._read_entry_signature()
-
-    def _read_entry_signature(self) -> tuple[tuple[str, int, int], ...]:
-        command = CodexProcessSupport.resolve_command(self._codex_binary)
-        paths = {Path(part).resolve() for part in command}
-        for path in tuple(paths):
-            if path.name == "codex.js":
-                paths.update(path.parents[2].glob("codex-*/vendor/*/bin/codex.exe"))
-        return tuple(
-            (str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in sorted(paths)
+        return self._entry_signature != self._read_entry_signature(
+            CodexProcessSupport.resolve_command(self._codex_binary)
         )
+
+    @staticmethod
+    def _read_entry_signature(command: tuple[str, ...]) -> tuple[tuple[str, int, int], ...]:
+        entries = []
+        for part in command:
+            path = Path(part).resolve()
+            info = path.stat()
+            entries.append((str(path), info.st_mtime_ns, info.st_size))
+        return tuple(entries)
+
+    def _matches_release_binary(self, expected_hash: str | None) -> bool:
+        if not expected_hash or len(self._codex_command) != 1:
+            return False
+        with Path(self._codex_command[0]).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == expected_hash
+
+    async def _verify_schema(self, profile: AppServerSchemaManifestEnvelope) -> None:
+        # The exact generator binary is already bound to the verified schema.
+        if await asyncio.to_thread(self._matches_release_binary, profile.detail.generator_binary_sha256):
+            return
+        with tempfile.TemporaryDirectory(prefix="codex-schema-") as directory:
+            generated = await self._subprocess_launcher.run_async(
+                WindowsSubprocessRequest(
+                    argv=(*self._codex_command, "app-server", "generate-json-schema", "--out", directory),
+                    environment=CodexProcessSupport.build_standalone_environment(),
+                    timeout_seconds=30,
+                    log_category=WindowsSubprocessLogCategory.CODEX,
+                )
+            )
+            if generated.return_code != 0 or not await asyncio.to_thread(
+                self._manifest_registry.matches_runtime_schema,
+                profile.header.codex_version,
+                Path(directory),
+            ):
+                raise AppServerIncompatibleError("本机 Codex 协议与发行档案不一致。")
 
     @property
     def current_handle(self) -> AppServerProcessHandle | None:
@@ -197,34 +233,18 @@ class AppServerProcessSupervisor:
 
         if self._handle is not None:
             raise RuntimeError("App Server监督器不能重复启动。")
+        self.observed_version = None
         self._codex_command = CodexProcessSupport.resolve_command(self._codex_binary)
-        self._entry_signature = self._read_entry_signature()
+        self._entry_signature = self._read_entry_signature(self._codex_command)
         codex_version = await self._read_codex_version()
-        registry = self._manifest_registry
-        profile = registry.select(codex_version)
-        schema_digest: str | None = None
-        if profile is not None:
-            with tempfile.TemporaryDirectory(prefix="codex-schema-") as directory:
-                generated = await self._subprocess_launcher.run_async(
-                    WindowsSubprocessRequest(
-                        argv=(
-                            *self._codex_command,
-                            "app-server",
-                            "generate-json-schema",
-                            "--out",
-                            directory,
-                        ),
-                        environment=CodexProcessSupport.build_standalone_environment(),
-                        timeout_seconds=30,
-                        log_category=WindowsSubprocessLogCategory.CODEX,
-                    )
-                )
-                if generated.return_code == 0:
-                    schema_digest = registry.calculate_directory_digest(directory)
-                    if registry.matches_runtime_schema(codex_version, Path(directory)):
-                        schema_digest = profile.detail.json_schema_bundle_sha256
-            if schema_digest != profile.detail.json_schema_bundle_sha256:
-                profile = None
+        self.observed_version = codex_version
+        profile = await asyncio.to_thread(self._manifest_registry.select, codex_version)
+        if profile is None:
+            raise AppServerIncompatibleError(
+                f"当前 Codex CLI {codex_version}，需要 {self._manifest_registry.release_version}。"
+            )
+        await self._verify_schema(profile)
+        schema_digest = profile.detail.json_schema_bundle_sha256
         process = await self._subprocess_launcher.create_async(
             WindowsSubprocessRequest(
                 argv=(*self._codex_command, "app-server", "--stdio"),
@@ -257,7 +277,7 @@ class AppServerProcessSupervisor:
             notification_handler=self._notification_handler,
             request_handler=self._request_handler,
             warning_handler=self._warning_handler,
-            method_catalog=profile.detail.method_catalog if profile is not None else None,
+            method_catalog=profile.detail.method_catalog,
         )
         instance_id = str(uuid4())
         self._stderr_task = asyncio.create_task(
@@ -286,7 +306,7 @@ class AppServerProcessSupervisor:
         try:
             await client.start()
             initialize_result = await client.initialize(
-                allow_experimental_api=profile.detail.allow_experimental_api if profile else False
+                allow_experimental_api=profile.detail.allow_experimental_api
             )
             if self.entry_changed():
                 raise RuntimeError("CLI入口在校验与初始化之间变化，将重新解析。")

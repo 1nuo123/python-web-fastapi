@@ -36,7 +36,7 @@ class CodexApprovalState(StrEnum):
 
 
 class CodexApprovalDecision(StrEnum):
-    """App Server 0.145.0 官方审批决定名称。"""
+    """App Server 官方审批决定名称。"""
 
     ACCEPT = "accept"
     ACCEPT_FOR_SESSION = "acceptForSession"

@@ -44,6 +44,7 @@ from src.infrastructure.codex_agent.agent_configuration import (
     CodexHostAgentSettingsLoader,
 )
 from src.infrastructure.codex_agent.agent_connection_ticket_provider import (
+    AgentBindingReleased,
     AgentConnectionTicketProvider,
 )
 from src.infrastructure.codex_agent.agent_control_channel import AgentControlChannel
@@ -62,7 +63,10 @@ from src.infrastructure.codex_agent.agent_network_policy import (
 )
 from src.infrastructure.codex_agent.agent_release_runtime import CodexAgentReleaseRuntime
 from src.infrastructure.codex_agent.agent_runtime_status_store import AgentRuntimeStatusStore
-from src.infrastructure.codex_agent.agent_runtime_version import AgentRuntimeVersionResolver
+from src.infrastructure.codex_agent.agent_runtime_version import (
+    AGENT_SOURCE_VERSION,
+    AgentRuntimeVersionResolver,
+)
 from src.infrastructure.codex_agent.agent_secret_store import WindowsAgentSecretStore
 from src.infrastructure.codex_agent.agent_settings_ui import WindowsAgentSettingsWindow
 from src.infrastructure.codex_agent.agent_setup import (
@@ -80,6 +84,7 @@ from src.infrastructure.codex_agent.agent_workspace_registry import (
     AgentWorkspaceRegistry,
     WindowsAgentConfigPermissionVerifier,
 )
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_process_supervisor import CodexProcessSupport
 from src.infrastructure.codex_agent.windows_agent_task import (
     WindowsAgentTaskController,
@@ -108,7 +113,6 @@ CODEX_REMOTE_URI_SCHEME: Final[str] = "codexremote"
 CODEX_REMOTE_ENROLL_HOST: Final[str] = "enroll"
 CODEX_REMOTE_TOKEN_QUERY_KEY: Final[str] = "token"
 DEFAULT_AGENT_DISPLAY_NAME: Final[str] = "Windows 电脑"
-DEFAULT_AGENT_VERSION: Final[str] = "0.1.0"
 DEFAULT_CODEX_BINARY: Final[str] = "codex"
 AGENT_UPDATE_RESTART_EXIT_CODE: Final[int] = 75
 AGENT_HTTP_TIMEOUT_SECONDS = 30
@@ -160,10 +164,8 @@ class CodexHostAgentCli:
         setup_parser.add_argument("--workspace-root", type=Path, required=True)
         setup_parser.add_argument("--workspace-key", default="default")
         setup_parser.add_argument("--workspace-name", default="默认工作区")
-        setup_parser.add_argument("--agent-version", default=DEFAULT_AGENT_VERSION)
-        setup_parser.add_argument("--codex-version", required=True)
+        setup_parser.add_argument("--agent-version", default=AGENT_SOURCE_VERSION)
         setup_parser.add_argument("--codex-binary", default=DEFAULT_CODEX_BINARY)
-        setup_parser.add_argument("--schema-digest", required=True)
         setup_parser.add_argument("--development-ca-certificate-path", type=Path)
         uri_parser = subparsers.add_parser(AGENT_COMMAND_URI, help="处理网站发起的设备连接")
         uri_parser.add_argument("uri")
@@ -415,8 +417,6 @@ class CodexHostAgentCli:
         workspace_key: str,
         workspace_name: str,
         agent_version: str,
-        codex_version: str,
-        schema_digest: str,
         codex_binary: str = DEFAULT_CODEX_BINARY,
         deployment_profile: AgentDeploymentProfile = AgentDeploymentProfile.PRODUCTION,
         development_ca_certificate_path: Path | None = None,
@@ -425,13 +425,14 @@ class CodexHostAgentCli:
     ) -> int:
         """运行首次授权并写入不含密钥材料的 Agent 配置。"""
 
+        profile = AppServerManifestRegistry().recommended_manifest()
         try:
-            self._validate_codex_prerequisite(codex_version, codex_binary)
+            self._validate_codex_prerequisite(codex_binary)
         except CodexPrerequisiteError as exc:
             if exc.stage not in {"cli_missing", "cli_permission"}:
                 raise
             codex_binary = WindowsEnrollmentUi().select_codex_binary()
-            self._validate_codex_prerequisite(codex_version, codex_binary)
+            self._validate_codex_prerequisite(codex_binary)
         network_settings = AgentNetworkSettings(
             deployment_profile=deployment_profile,
             development_ca_certificate_path=development_ca_certificate_path,
@@ -461,10 +462,10 @@ class CodexHostAgentCli:
                     verification_url=verification_url,
                     display_name=display_name,
                     platform="windows",
-                    expected_codex_version=codex_version,
+                    expected_codex_version=profile.header.codex_version,
                     codex_binary=codex_binary,
                     agent_version=agent_version,
-                    schema_digest=schema_digest,
+                    schema_digest=profile.detail.json_schema_bundle_sha256,
                     workspace=(
                         AgentWorkspaceSettings(
                             key=workspace_key,
@@ -498,7 +499,10 @@ class CodexHostAgentCli:
                 result = edit_connection_settings(codex_binary, network_settings)
                 if result is None:
                     raise
-                codex_binary, network_settings = result
+                selected_binary, network_settings = result
+                if selected_binary != codex_binary:
+                    self._validate_codex_prerequisite(selected_binary)
+                    codex_binary = selected_binary
             finally:
                 await http_resource.close()
 
@@ -514,73 +518,13 @@ class CodexHostAgentCli:
 
         token = self._read_enrollment_token(uri, deployment_profile=deployment_profile)
         bootstrap = AgentBootstrapSettingsLoader().load(bootstrap_path)
-        bootstrap.validate_deployment_profile(deployment_profile)
-        enrollment_lock_path = config_path.parent / "enrollment.lock"
-        enrollment_lock_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with portalocker.Lock(
-                enrollment_lock_path,
-                mode="a",
-                timeout=0,
-                flags=(portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING),
-            ):
-                if config_path.is_file():
-                    current = self.load_settings(config_path)
-                    if asyncio.run(self._binding_is_active(current)):
-                        asyncio.run(self._resume_enrollment_intent(current, token))
-                        self._start_scheduled_agent(
-                            config_path, deployment_profile=deployment_profile
-                        )
-                        return 0
-                    WindowsAgentTaskController(
-                        config_path=config_path, deployment_profile=deployment_profile
-                    ).pause()
-                    # 服务端已确认旧身份不可执行，保留配置作为审计，不删除项目或 CLI 凭据。
-                    backup = config_path.with_name(f"agent.revoked-{current.agent.host_id}.toml")
-                    if current.agent.key_id is not None:
-                        WindowsDpapiDeviceKeyStore(
-                            root=current.agent.state_database.parent / "keys"
-                        ).delete(current.agent.key_id)
-                    # 删除失败时保留原配置定位信息，使下次 URI 能重试同一旧身份的收尾。
-                    config_path.replace(backup)
-                connection = bootstrap.require_connection_for_profile(deployment_profile)
-                result = asyncio.run(
-                    self.run_setup(
-                        config_path=config_path,
-                        api_url=connection.api_url,
-                        websocket_url=connection.websocket_url,
-                        verification_url=connection.verification_url,
-                        display_name=platform.node().strip() or DEFAULT_AGENT_DISPLAY_NAME,
-                        workspace_root=None,
-                        workspace_key=bootstrap.default_workspace_key,
-                        workspace_name=bootstrap.default_workspace_name,
-                        agent_version=bootstrap.agent_version,
-                        codex_version=bootstrap.expected_codex_version,
-                        schema_digest=bootstrap.app_server_schema_digest,
-                        deployment_profile=deployment_profile,
-                        development_ca_certificate_path=(
-                            self._resolve_development_ca_certificate_path(bootstrap_path)
-                            if deployment_profile is AgentDeploymentProfile.DEVELOPMENT
-                            else None
-                        ),
-                        enrollment_intent_token=token,
-                        bootstrap=bootstrap,
-                    )
-                )
-                if result == 0:
-                    asyncio.run(
-                        self._resume_enrollment_intent(self.load_settings(config_path), token)
-                    )
-                    if deployment_profile is AgentDeploymentProfile.DEVELOPMENT:
-                        self._start_scheduled_agent(
-                            config_path,
-                            deployment_profile=deployment_profile,
-                        )
-                    else:
-                        self._start_scheduled_agent(config_path)
-                return result
-        except portalocker.exceptions.LockException as exc:
-            raise PermissionError("另一项电脑连接操作正在进行，请等待完成后重试。") from exc
+        return self._connect_and_start(
+            config_path=config_path,
+            bootstrap_path=bootstrap_path,
+            bootstrap=bootstrap,
+            deployment_profile=deployment_profile,
+            token=token,
+        )
 
     def run_settings(
         self,
@@ -589,49 +533,96 @@ class CodexHostAgentCli:
         bootstrap_path: Path,
         deployment_profile: AgentDeploymentProfile = AgentDeploymentProfile.PRODUCTION,
     ) -> int:
-        """打开最小设置窗口。"""
+        """未绑定时直接进入首次连接，已绑定时打开设置。"""
         bootstrap = AgentBootstrapSettingsLoader().load(bootstrap_path)
         if not config_path.is_file():
-            connection = bootstrap.require_connection_for_profile(deployment_profile)
-            lock_path = config_path.parent / "enrollment.lock"
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            with portalocker.Lock(
-                lock_path,
-                mode="a",
-                timeout=0,
-                flags=portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
-            ):
-                result = asyncio.run(
-                    self.run_setup(
-                        config_path=config_path,
-                        api_url=connection.api_url,
-                        websocket_url=connection.websocket_url,
-                        verification_url=connection.verification_url,
-                        display_name=platform.node().strip() or DEFAULT_AGENT_DISPLAY_NAME,
-                        workspace_root=None,
-                        workspace_key=bootstrap.default_workspace_key,
-                        workspace_name=bootstrap.default_workspace_name,
-                        agent_version=bootstrap.agent_version,
-                        codex_version=bootstrap.expected_codex_version,
-                        schema_digest=bootstrap.app_server_schema_digest,
-                        deployment_profile=deployment_profile,
-                        development_ca_certificate_path=(
-                            self._resolve_development_ca_certificate_path(bootstrap_path)
-                            if deployment_profile is AgentDeploymentProfile.DEVELOPMENT
-                            else None
-                        ),
-                        bootstrap=bootstrap,
-                    )
-                )
-            if result == 0:
-                self._start_scheduled_agent(config_path, deployment_profile=deployment_profile)
-            return result
+            return self._connect_and_start(
+                config_path=config_path,
+                bootstrap_path=bootstrap_path,
+                bootstrap=bootstrap,
+                deployment_profile=deployment_profile,
+            )
+        bootstrap.validate_deployment_profile(deployment_profile)
         WindowsAgentSettingsWindow(
             config_path=config_path,
             bootstrap=bootstrap,
             deployment_profile=deployment_profile,
         ).show()
         return 0
+
+    def _connect_and_start(
+        self,
+        *,
+        config_path: Path,
+        bootstrap_path: Path,
+        bootstrap: AgentBootstrapSettings,
+        deployment_profile: AgentDeploymentProfile,
+        token: str | None = None,
+    ) -> int:
+        """安装入口和网站唤起共用绑定锁，锁内重新判断身份并完成启动。"""
+        bootstrap.validate_deployment_profile(deployment_profile)
+        lock_path = config_path.parent / "enrollment.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with portalocker.Lock(
+                lock_path,
+                mode="a",
+                timeout=0,
+                flags=portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
+            ):
+                if config_path.is_file():
+                    if token is None:
+                        # 安装入口等待期间网站已完成绑定，不重复注册或唤醒已暂停的任务。
+                        return 0
+                    current = self.load_settings(config_path)
+                    if current.agent.deployment_profile is not deployment_profile:
+                        raise ValueError("本机设备身份与当前安装环境不匹配。")
+                    try:
+                        asyncio.run(self._resume_enrollment_intent(current, token))
+                    except AgentBindingReleased:
+                        WindowsAgentTaskController(
+                            config_path=config_path, deployment_profile=deployment_profile
+                        ).pause()
+                        backup = config_path.with_name(f"agent.revoked-{current.agent.host_id}.toml")
+                        if current.agent.key_id is not None:
+                            WindowsDpapiDeviceKeyStore(
+                                root=current.agent.state_database.parent / "keys"
+                            ).delete(current.agent.key_id)
+                        config_path.replace(backup)
+
+                if not config_path.is_file():
+                    connection = bootstrap.require_connection_for_profile(deployment_profile)
+                    result = asyncio.run(
+                        self.run_setup(
+                            config_path=config_path,
+                            api_url=connection.api_url,
+                            websocket_url=connection.websocket_url,
+                            verification_url=connection.verification_url,
+                            display_name=platform.node().strip() or DEFAULT_AGENT_DISPLAY_NAME,
+                            workspace_root=None,
+                            workspace_key=bootstrap.default_workspace_key,
+                            workspace_name=bootstrap.default_workspace_name,
+                            agent_version=bootstrap.agent_version,
+                            deployment_profile=deployment_profile,
+                            development_ca_certificate_path=(
+                                self._resolve_development_ca_certificate_path(bootstrap_path)
+                                if deployment_profile is AgentDeploymentProfile.DEVELOPMENT
+                                else None
+                            ),
+                            enrollment_intent_token=token,
+                            bootstrap=bootstrap,
+                        )
+                    )
+                    if result != 0:
+                        return result
+                    if token is not None:
+                        asyncio.run(
+                            self._resume_enrollment_intent(self.load_settings(config_path), token)
+                        )
+                self._start_scheduled_agent(config_path, deployment_profile=deployment_profile)
+                return 0
+        except portalocker.exceptions.LockException as exc:
+            raise PermissionError("另一项电脑连接操作正在进行，请等待完成后重试。") from exc
 
     def run_launcher(
         self,
@@ -717,27 +708,6 @@ class CodexHostAgentCli:
                     deployment_profile=deployment_profile,
                 )
             if command == AGENT_COMMAND_SETUP:
-                if deployment_profile is AgentDeploymentProfile.DEVELOPMENT:
-                    return asyncio.run(
-                        self.run_setup(
-                            config_path=config_path,
-                            api_url=arguments.api_url,
-                            websocket_url=arguments.websocket_url,
-                            verification_url=arguments.verification_url,
-                            display_name=arguments.display_name,
-                            workspace_root=arguments.workspace_root,
-                            workspace_key=arguments.workspace_key,
-                            workspace_name=arguments.workspace_name,
-                            agent_version=arguments.agent_version,
-                            codex_version=arguments.codex_version,
-                            codex_binary=arguments.codex_binary,
-                            schema_digest=arguments.schema_digest,
-                            deployment_profile=deployment_profile,
-                            development_ca_certificate_path=(
-                                arguments.development_ca_certificate_path
-                            ),
-                        )
-                    )
                 return asyncio.run(
                     self.run_setup(
                         config_path=config_path,
@@ -749,9 +719,8 @@ class CodexHostAgentCli:
                         workspace_key=arguments.workspace_key,
                         workspace_name=arguments.workspace_name,
                         agent_version=arguments.agent_version,
-                        codex_version=arguments.codex_version,
                         codex_binary=arguments.codex_binary,
-                        schema_digest=arguments.schema_digest,
+                        deployment_profile=deployment_profile,
                         development_ca_certificate_path=(arguments.development_ca_certificate_path),
                     )
                 )
@@ -833,7 +802,7 @@ class CodexHostAgentCli:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         agent_logger.addHandler(handler)
 
-    def _validate_codex_prerequisite(self, expected_version: str, codex_binary: str) -> None:
+    def _validate_codex_prerequisite(self, codex_binary: str) -> None:
         try:
             command = CodexProcessSupport.resolve_command(codex_binary)
             completed = self._subprocess_launcher.run(
@@ -863,7 +832,6 @@ class CodexHostAgentCli:
             raise CodexPrerequisiteError("cli_start", "Codex CLI进程无法启动。") from exc
         except ValueError as exc:
             raise CodexPrerequisiteError("cli_protocol", "Codex CLI入口配置无效。") from exc
-        # 授权配置生成前阻断不兼容版本；协议能力仍由 initialize 后进一步核验。
 
     def _format_interactive_error(self, error: Exception) -> str:
         if isinstance(error, httpx.TimeoutException):
@@ -878,7 +846,7 @@ class CodexHostAgentCli:
         if isinstance(error, httpx.RequestError):
             return "无法连接正式服务器，请检查网络和系统时间后重试。"
         if isinstance(error, CodexPrerequisiteError):
-            return f"本机 Codex 检查失败（{error.stage}）：{error.detail}。Agent 未修改登录、凭证或系统环境。"
+            return f"本机 Codex 检查失败（{error.stage}）：{error}Agent 未修改登录、凭证或系统环境。"
         return str(error)
 
     def _show_interactive_error(self, message: str) -> None:
@@ -903,27 +871,6 @@ class CodexHostAgentCli:
         if not certificate_path.is_file():
             raise FileNotFoundError("开发Agent安装包缺少 Caddy CA 证书。")
         return certificate_path
-
-    async def _binding_is_active(self, settings: CodexHostAgentSettings) -> bool:
-        if settings.agent.key_id is None:
-            raise ValueError("旧版设备身份无法自动核对，请先完成设备迁移。")
-        network = AgentNetworkPolicy(settings.agent)
-        async with httpx.AsyncClient(
-            verify=network.tls_context,
-            timeout=15,
-            proxy=network.http_proxy_for(settings.agent.control_plane_api_url),
-            trust_env=False,
-        ) as client:
-            provider = AgentConnectionTicketProvider(
-                client=client,
-                control_plane_api_url=settings.agent.control_plane_api_url,
-                key_store=WindowsDpapiDeviceKeyStore(
-                    root=settings.agent.state_database.parent / "keys"
-                ),
-            )
-            return await provider.binding_is_active(
-                host_id=settings.agent.host_id, key_id=settings.agent.key_id
-            )
 
     async def _resume_enrollment_intent(self, settings: CodexHostAgentSettings, token: str) -> None:
         from src.core.codex_contract.enrollment_intent_contract import (
@@ -1058,6 +1005,7 @@ class CodexHostAgentCli:
                     config_path=config_path,
                     bootstrap_path=bootstrap_path,
                     timeout_seconds=release.health_timeout_seconds,
+                    deployment_profile=settings.agent.deployment_profile,
                 ),
             )
             target_version = updater.last_target_version

@@ -12,7 +12,7 @@ import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
@@ -57,7 +57,6 @@ class AppServerSchemaGenerationCommand(BaseModel):
     target_platform: str = Field(min_length=1, max_length=128)
     license_notice_path: str = Field(min_length=1, max_length=512)
     binary_source: str = Field(min_length=1, max_length=1024)
-    history_strategy: Literal["turns_page", "items_page"] = "items_page"
 
 
 class AppServerSchemaSnapshotGenerator:
@@ -105,7 +104,7 @@ class AppServerSchemaSnapshotGenerator:
                 typescript_directory=typescript_directory,
                 codex_command=codex_command,
                 binary_source=command.binary_source,
-                history_strategy=command.history_strategy,
+
             )
             (staging_release / MANIFEST_FILENAME).write_text(
                 manifest.model_dump_json(indent=2),
@@ -173,7 +172,6 @@ class AppServerSchemaSnapshotGenerator:
         typescript_directory: Path,
         codex_command: tuple[str, ...],
         binary_source: str,
-        history_strategy: Literal["turns_page", "items_page"],
     ) -> AppServerSchemaManifestEnvelope:
         approval_probe = AppServerApprovalProtocolProbe().run(
             schema_directory=json_schema_directory,
@@ -202,7 +200,7 @@ class AppServerSchemaSnapshotGenerator:
                     json_schema_directory
                 ),
                 typescript_file_count=self._count_files(typescript_directory),
-                typescript_bundle_sha256=self._calculate_directory_digest(typescript_directory),
+                typescript_bundle_sha256=registry.calculate_directory_digest(typescript_directory),
                 approval_schema_digest_sha256=(approval_probe.approval_schema_digest_sha256),
                 approval_server_request_methods=tuple(
                     AppServerMethodName(method.value)
@@ -219,7 +217,7 @@ class AppServerSchemaSnapshotGenerator:
                 supported_agent_protocol_versions=("1.0", "2.0"),
                 capabilities=AppServerDefaultCatalog().build_capabilities(),
                 method_catalog=AppServerDefaultCatalog().build_method_catalog(),
-                history_strategy=history_strategy,
+                history_strategy="items_page",
                 allow_experimental_api=True,
                 license_notice_path=license_notice_path,
             ),
@@ -227,21 +225,6 @@ class AppServerSchemaSnapshotGenerator:
 
     def _count_files(self, directory: Path) -> int:
         return sum(1 for path in directory.rglob("*") if path.is_file())
-
-    def _calculate_directory_digest(self, directory: Path) -> str:
-        files = sorted(
-            (path for path in directory.rglob("*") if path.is_file()),
-            key=lambda path: path.relative_to(directory).as_posix(),
-        )
-        if not files:
-            raise RuntimeError("生成目录为空，无法计算digest。")
-        digest = hashlib.sha256()
-        for path in files:
-            digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
-            digest.update(b"\0")
-            digest.update(path.read_bytes())
-            digest.update(b"\0")
-        return digest.hexdigest()
 
 
 class AppServerSchemaGenerationCli:
@@ -255,9 +238,6 @@ class AppServerSchemaGenerationCli:
         parser.add_argument("--target-platform", default=os.name)
         parser.add_argument("--license-notice", default=DEFAULT_LICENSE_NOTICE_PATH)
         parser.add_argument("--binary-source", required=True)
-        parser.add_argument(
-            "--history-strategy", choices=("turns_page", "items_page"), default="items_page"
-        )
         arguments = parser.parse_args(argv)
         command = AppServerSchemaGenerationCommand(
             codex_binary=str(arguments.codex_bin),
@@ -266,7 +246,6 @@ class AppServerSchemaGenerationCli:
             target_platform=str(arguments.target_platform),
             license_notice_path=str(arguments.license_notice),
             binary_source=arguments.binary_source,
-            history_strategy=arguments.history_strategy,
         )
         AppServerSchemaSnapshotGenerator().execute(command)
         return 0

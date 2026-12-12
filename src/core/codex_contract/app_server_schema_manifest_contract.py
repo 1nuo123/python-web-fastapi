@@ -18,7 +18,6 @@ class AppServerSchemaReviewStatus(StrEnum):
     """schema 快照的审核状态。"""
 
     APPROVED = "approved"
-    DEPRECATED = "deprecated"
     BLOCKED = "blocked"
 
 
@@ -187,7 +186,7 @@ class AppServerSchemaSnapshotDetail(BaseModel):
     confirmation_response_expected: bool
     supported_agent_protocol_versions: tuple[str, ...] = Field(min_length=1)
     adapter_revision: Literal["1"] = "1"
-    history_strategy: Literal["thread_read", "turns_page", "items_page"] = "turns_page"
+    history_strategy: Literal["items_page"]
     allow_experimental_api: bool = True
     capabilities: tuple[AppServerCapabilityDetail, ...] = Field(min_length=1)
     method_catalog: tuple[AppServerMethodPolicy, ...] = Field(min_length=1)
@@ -207,13 +206,13 @@ class AppServerSchemaSnapshotDetail(BaseModel):
             set(self.supported_agent_protocol_versions)
         ):
             raise ValueError("schema manifest Agent protocol 版本不允许重复。")
-        required_history_methods = {AppServerMethodName.THREAD_READ}
-        if self.history_strategy in {"turns_page", "items_page"}:
-            required_history_methods.add(AppServerMethodName.THREAD_TURNS_LIST)
-            if not self.allow_experimental_api:
-                raise ValueError("分页历史策略必须启用已审核的 experimental API。")
-        if self.history_strategy == "items_page":
-            required_history_methods.add(AppServerMethodName.THREAD_ITEMS_LIST)
+        required_history_methods = {
+            AppServerMethodName.THREAD_READ,
+            AppServerMethodName.THREAD_TURNS_LIST,
+            AppServerMethodName.THREAD_ITEMS_LIST,
+        }
+        if not self.allow_experimental_api:
+            raise ValueError("分页历史策略必须启用已审核的 experimental API。")
         if not required_history_methods.issubset(method_names):
             raise ValueError("schema manifest 历史策略缺少所需方法。")
         if AppServerCapabilityCode.THREAD_READ not in capability_codes:

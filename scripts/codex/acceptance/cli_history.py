@@ -16,12 +16,11 @@ from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
 )
 
 
-def make_reader(client, *, cache, strategy, source_epoch):
+def make_reader(client, *, cache, source_epoch):
     return AgentBoundedHistoryReader(
         client=client,
         cache=cache,
         timeline_store=None,
-        strategy=strategy,
         sanitize_source=lambda _, item: item,
         sanitize=lambda result: result,
         source_epoch=source_epoch,
@@ -45,7 +44,7 @@ async def read_window(reader, *, thread_id, cursor=None, revision=None):
 async def capture_window(client, *, thread_id, strategy, source_epoch):
     cache = AgentThreadHistoryWindowCache()
     try:
-        reader = make_reader(client, cache=cache, strategy=strategy, source_epoch=source_epoch)
+        reader = make_reader(client, cache=cache, source_epoch=source_epoch)
         result = await read_window(reader, thread_id=thread_id)
         window = result.history_window
         assert window is not None and window.cursor is not None, (
@@ -59,7 +58,7 @@ async def capture_window(client, *, thread_id, strategy, source_epoch):
 async def require_stale_window(client, *, thread_id, strategy, source_epoch, window, reason):
     cache = AgentThreadHistoryWindowCache()
     try:
-        reader = make_reader(client, cache=cache, strategy=strategy, source_epoch=source_epoch)
+        reader = make_reader(client, cache=cache, source_epoch=source_epoch)
         try:
             await read_window(reader, thread_id=thread_id, **window)
         except AgentHistoryWindowStaleError:
@@ -157,10 +156,8 @@ async def verify_history(
         report["checks"].append(
             "thread/items/list turn scope, independent cursors, asc/desc and empty boundary"
         )
-    if strategy not in {"turns_page", "items_page"}:
-        return
     cache = AgentThreadHistoryWindowCache()
-    reader = make_reader(client, cache=cache, strategy=strategy, source_epoch=source_epoch)
+    reader = make_reader(client, cache=cache, source_epoch=source_epoch)
     assert cache.entry_count == 0, f"Expected empty cache, got {cache.entry_count} entries"
     report["stage"] = "history.product_pages"
     cursor, revision, seen, items, first_cursor = None, None, set(), [], None

@@ -32,7 +32,7 @@ class _Position(BaseModel):
     item_cursor: str | None = Field(default=None, max_length=4096)
     consumed: int = Field(default=0, ge=0)
     digest: str | None = None
-    strategy: str
+    strategy: str = "items_page"
 
 
 class AgentBoundedHistoryReader:
@@ -43,7 +43,6 @@ class AgentBoundedHistoryReader:
         cache: AgentThreadHistoryWindowCache,
         timeline_store: AgentTimelineStore | None = None,
         sanitize_source: Callable[[str, dict[str, JsonValue]], dict[str, JsonValue]],
-        strategy: str,
         sanitize: Callable[[AppServerThreadReadProductResult], AppServerThreadReadProductResult],
         source_epoch: str | None = None,
     ) -> None:
@@ -51,7 +50,6 @@ class AgentBoundedHistoryReader:
         self._client = client
         self._cache = cache
         self._content = AgentContentReader(cache)
-        self._strategy = strategy
         self._sanitize = sanitize
         self._sanitize_source = sanitize_source
         self._adapter = AppServerProtocolAdapter()
@@ -68,8 +66,6 @@ class AgentBoundedHistoryReader:
         max_bytes: int,
         encoded_size: Callable[[AppServerThreadReadProductResult], int],
     ) -> AppServerThreadReadProductResult:
-        if self._strategy not in {"items_page", "turns_page"}:
-            raise ContentReadError(ContentErrorCode.CAPABILITY_UNAVAILABLE)
         generation = self._cache.invalidation_generation
 
         async def query(method: str, params: dict[str, JsonValue]) -> dict[str, JsonValue]:
@@ -93,7 +89,7 @@ class AgentBoundedHistoryReader:
                     thread_id,
                     thread.get("updatedAt"),
                     thread.get("status"),
-                    self._strategy,
+                    "items_page",
                     self._source_epoch,
                     generation,
                 ],
@@ -105,9 +101,9 @@ class AgentBoundedHistoryReader:
         position = (
             _Position.model_validate_json(request.cursor)
             if request.cursor
-            else _Position(strategy=self._strategy)
+            else _Position()
         )
-        if position.strategy != self._strategy:
+        if position.strategy != "items_page":
             raise AgentHistoryWindowStaleError("上游分页能力已变化。")
         turns: list[JsonValue] = []
         count = 0
@@ -133,31 +129,15 @@ class AgentBoundedHistoryReader:
             if descriptor is None:
                 return None
             source_params = dict(params)
-            if self._strategy == "items_page":
-                source_params.pop("itemsView", None)
-                source_params.pop("cursor", None)
-            else:
-                source_params.pop("turnId", None)
-                source_params["itemsView"] = "full"
+            source_params.pop("itemsView", None)
+            source_params.pop("cursor", None)
             cursors: set[str] = set()
             while True:
-                source = await query(
-                    "thread/items/list" if self._strategy == "items_page" else "thread/turns/list",
-                    source_params,
-                )
+                source = await query("thread/items/list", source_params)
                 entries = source.get("data", [])
                 if not isinstance(entries, list) or len(entries) > 1:
                     raise ValueError("正文源分页无效。")
-                raw_items = []
-                if self._strategy == "items_page":
-                    raw_items = item_entries(entries, str(source_params["turnId"]))
-                for entry in entries:
-                    if isinstance(entry, dict) and self._strategy != "items_page":
-                        raw_items.extend(
-                            [entry.get("item")]
-                            if self._strategy == "items_page"
-                            else entry.get("items", [])
-                        )
+                raw_items = item_entries(entries, str(source_params["turnId"]))
                 for raw in raw_items:
                     if not isinstance(raw, dict):
                         continue
@@ -176,7 +156,7 @@ class AgentBoundedHistoryReader:
                         and candidate.get("field") == descriptor.field
                     ):
                         return described
-                following = source.get("nextCursor") if self._strategy == "items_page" else None
+                following = source.get("nextCursor")
                 if following is None:
                     return None
                 if not isinstance(following, str) or following in cursors:
@@ -222,7 +202,6 @@ class AgentBoundedHistoryReader:
 
         current_turn_cursor: str | None = None
         current_turn_page: dict[str, JsonValue] | None = None
-        current_full_turn: dict[str, JsonValue] | None = None
         while True:
             params: dict[str, JsonValue] = {
                 "threadId": thread_id,
@@ -235,7 +214,6 @@ class AgentBoundedHistoryReader:
             if current_turn_page is None or current_turn_cursor != position.cursor:
                 current_turn_page = await query("thread/turns/list", params)
                 current_turn_cursor = position.cursor
-                current_full_turn = None
             page = current_turn_page
             data, next_cursor = page.get("data"), page.get("nextCursor")
             if (
@@ -245,7 +223,7 @@ class AgentBoundedHistoryReader:
             ):
                 raise ValueError("上游没有遵守单项分页契约。")
             next_turn = (
-                _Position(cursor=next_cursor, strategy=self._strategy) if next_cursor else None
+                _Position(cursor=next_cursor) if next_cursor else None
             )
             if next_cursor is not None and next_cursor == position.cursor:
                 raise ValueError("历史turn cursor未前进。")
@@ -275,7 +253,6 @@ class AgentBoundedHistoryReader:
                             cursor=position.cursor,
                             consumed=position.consumed + 1,
                             digest=digest,
-                            strategy=self._strategy,
                         )
                         if position.consumed + 1 < local.total_items
                         else next_turn
@@ -310,70 +287,34 @@ class AgentBoundedHistoryReader:
                             }
                 else:
                     source_params = dict(params)
-                    if self._strategy == "items_page":
-                        source_params.pop("itemsView")
-                        source_params.pop("cursor", None)
-                        source_params["turnId"] = turn_id
-                        if position.item_cursor is not None:
-                            source_params["cursor"] = position.item_cursor
-                        source = await query("thread/items/list", source_params)
-                        entries = source.get("data")
-                        following = source.get("nextCursor")
-                        if (
-                            not isinstance(entries, list)
-                            or len(entries) > 1
-                            or (following is not None and not isinstance(following, str))
-                        ):
-                            raise ValueError("上游item分页无效。")
-                        raw_items = item_entries(entries, turn_id)
-                        if following is not None and following == position.item_cursor:
-                            raise ValueError("历史item cursor未前进。")
-                        after = (
-                            _Position(
-                                cursor=position.cursor,
-                                item_cursor=following,
-                                strategy=self._strategy,
-                            )
-                            if following
-                            else next_turn
+                    source_params.pop("itemsView")
+                    source_params.pop("cursor", None)
+                    source_params["turnId"] = turn_id
+                    if position.item_cursor is not None:
+                        source_params["cursor"] = position.item_cursor
+                    source = await query("thread/items/list", source_params)
+                    entries = source.get("data")
+                    following = source.get("nextCursor")
+                    if (
+                        not isinstance(entries, list)
+                        or len(entries) > 1
+                        or (following is not None and not isinstance(following, str))
+                    ):
+                        raise ValueError("上游item分页无效。")
+                    raw_items = item_entries(entries, turn_id)
+                    if following is not None and following == position.item_cursor:
+                        raise ValueError("历史item cursor未前进。")
+                    after = (
+                        _Position(
+                            cursor=position.cursor,
+                            item_cursor=following,
                         )
-                        index = 0
-                    else:
-                        source_params["itemsView"] = "full"
-                        if current_full_turn is None:
-                            current_full_turn = await query("thread/turns/list", source_params)
-                        source = current_full_turn
-                        entries = source.get("data")
-                        if (
-                            not isinstance(entries, list)
-                            or len(entries) != 1
-                            or not isinstance(entries[0], dict)
-                            or entries[0].get("id") != turn_id
-                            or not isinstance(entries[0].get("items"), list)
-                        ):
-                            raise AgentHistoryWindowStaleError("历史turn已变化。")
-                        raw_items = list(reversed(entries[0]["items"]))
-                        digest = hashlib.sha256(
-                            json.dumps(raw_items, sort_keys=True, ensure_ascii=False).encode()
-                        ).hexdigest()
-                        if position.digest is not None and position.digest != digest:
-                            raise AgentHistoryWindowStaleError("历史turn已变化。")
-                        if position.consumed > len(raw_items):
-                            raise AgentHistoryWindowStaleError("历史边界已变化。")
-                        index = position.consumed
-                        after = (
-                            _Position(
-                                cursor=position.cursor,
-                                consumed=index + 1,
-                                digest=digest,
-                                strategy=self._strategy,
-                            )
-                            if index + 1 < len(raw_items)
-                            else next_turn
-                        )
+                        if following
+                        else next_turn
+                    )
                     selected = None
-                    if index < len(raw_items):
-                        raw_item = raw_items[index]
+                    if raw_items:
+                        raw_item = raw_items[0]
                         if not isinstance(raw_item, dict):
                             raise ValueError("上游item无效。")
                         identity = (turn_id, str(raw_item.get("id")))

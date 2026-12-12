@@ -388,10 +388,17 @@ class CodexAgentGatewayHandler:
         )
         if hello.app_server_state == "unavailable":
             self._allowed_commands = frozenset()
-            compatibility = CodexCompatibilityResult(
-                decision=CodexCompatibilityDecision.BLOCKED,
-                reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
-            )
+            # 版本不符时 Agent 不启动 App Server，保留可操作的升级原因。
+            if compatibility.reason not in {
+                CodexCompatibilityReason.VERSION_BELOW_MINIMUM,
+                CodexCompatibilityReason.UNKNOWN_VERSION_READ_ONLY,
+                CodexCompatibilityReason.MANIFEST_NOT_APPROVED,
+                CodexCompatibilityReason.AGENT_PROTOCOL_NOT_SUPPORTED,
+            }:
+                compatibility = CodexCompatibilityResult(
+                    decision=CodexCompatibilityDecision.BLOCKED,
+                    reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
+                )
         decision = compatibility.decision
         if self._content_budgets is not None:
             if not isinstance(hello, AgentBoundedHelloV2Detail):
@@ -551,6 +558,9 @@ class CodexAgentGatewayHandler:
                 capabilities=capabilities,
             )
         )
+        if result.decision != CodexCompatibilityDecision.COMPATIBLE:
+            self._allowed_commands = frozenset()
+            return result
         self._allowed_commands = frozenset(
             command
             for command, method in AGENT_COMMAND_METHODS.items()
@@ -565,10 +575,9 @@ class CodexAgentGatewayHandler:
             ).decision
             == CodexCompatibilityDecision.COMPATIBLE
         )
-        if result.decision == CodexCompatibilityDecision.COMPATIBLE:
-            self._allowed_commands |= frozenset({"workspace.settings"})
-            if any(code.value.startswith("approval.") for code in capabilities):
-                self._allowed_commands |= frozenset({"approval.decision"})
+        self._allowed_commands |= frozenset({"workspace.settings"})
+        if any(code.value.startswith("approval.") for code in capabilities):
+            self._allowed_commands |= frozenset({"approval.decision"})
         return result
 
     async def _accept_v1(

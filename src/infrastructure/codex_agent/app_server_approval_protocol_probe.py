@@ -1,4 +1,4 @@
-"""从本机生成schema验证App Server 0.145.0稳定审批协议。"""
+"""从本机生成schema验证App Server 稳定审批协议。"""
 
 from __future__ import annotations
 

@@ -575,8 +575,14 @@ async def main():
     )
     if rejection not in (None, "403", "525", "526", "tls"):
         raise ValueError("Unsupported rejection scenario")
+    profile = AppServerManifestRegistry().recommended_manifest(
+        next((arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--codex-version=")), None)
+    )
     report = {
-        "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.145.0",
+        "environment": (
+            "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; "
+            f"real Codex {profile.header.codex_version}"
+        ),
         "scenarios": [],
         "acceptance_runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     }
@@ -774,8 +780,8 @@ async def main():
                 "protocol": {
                     "agent_schema_version": "2.0",
                     "agent_version": app.state.container.resource_mount.get_codex_control_runtime().settings.agent_release_version,
-                    "expected_codex_version": "0.145.0",
-                    "app_server_schema_digest": "86501505d7a626582cd7ded6eee36ab6bbaae30fd5d5c1021c0330e3f99d8109",
+                    "expected_codex_version": profile.header.codex_version,
+                    "app_server_schema_digest": profile.detail.json_schema_bundle_sha256,
                 },
                 "workspaces": [
                     {
@@ -799,30 +805,6 @@ async def main():
                             ),
                             "codex",
                         )
-                    }
-                )
-            }
-        )
-        profile_version = next(
-            (arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--codex-version=")),
-            "0.145.0",
-        )
-        report["environment"] = (
-            f"Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex {profile_version}"
-        )
-        profile = json.loads(
-            (
-                (protocol_root or ROOT / "protocol/codex_app_server")
-                / profile_version
-                / "manifest.json"
-            ).read_text(encoding="utf-8")
-        )
-        settings = settings.model_copy(
-            update={
-                "protocol": settings.protocol.model_copy(
-                    update={
-                        "expected_codex_version": profile_version,
-                        "app_server_schema_digest": profile["detail"]["json_schema_bundle_sha256"],
                     }
                 )
             }
@@ -907,30 +889,6 @@ async def main():
             logger=logging.getLogger("acceptance"),
             config_path=directory / "agent.toml",
         )
-        profile_version = next(
-            (arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--codex-version=")),
-            "0.145.0",
-        )
-        report["environment"] = (
-            f"Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex {profile_version}"
-        )
-        profile = json.loads(
-            (
-                (protocol_root or ROOT / "protocol/codex_app_server")
-                / profile_version
-                / "manifest.json"
-            ).read_text(encoding="utf-8")
-        )
-        settings = settings.model_copy(
-            update={
-                "protocol": settings.protocol.model_copy(
-                    update={
-                        "expected_codex_version": profile_version,
-                        "app_server_schema_digest": profile["detail"]["json_schema_bundle_sha256"],
-                    }
-                )
-            }
-        )
         if "--runtime-recovery" in sys.argv:
             boundary.consume_next_ticket = False
             run_task = asyncio.create_task(channel.run())
@@ -945,7 +903,6 @@ async def main():
             )
             await until(lambda: channel._connection_ready, timeout=120, task=run_task)
             assert channel._supervisor.handle.profile is not None
-            ready_instance = channel._supervisor.handle.instance_id
             Path(settings.agent.codex_binary).write_text(
                 '@echo off\nif "%1"=="--version" (echo codex-cli 9.9.9 & exit /b 0)\n'
                 + recovery_delegate
@@ -961,7 +918,7 @@ async def main():
                 task=run_task,
             )
             assert not channel._connection_ready
-            assert channel._supervisor.handle.instance_id != ready_instance
+            assert channel._supervisor.current_handle is None
             lease = await runtime.connection_registry.read(device.host_id)
             assert not lease.allowed_commands
             epoch = channel._connection_epoch

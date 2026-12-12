@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$InstallRoot,
-  [ValidateSet("production", "development")][string]$DeploymentProfile = "production"
+  [ValidateSet("production", "development")][string]$DeploymentProfile = "production",
+  [ValidateSet("yes", "no")][string]$PreservePause = "no"
 )
 
 Set-StrictMode -Version Latest
@@ -44,7 +45,7 @@ if ($DeploymentProfile -eq "production") {
 }
 $configPath = Join-Path $resolvedInstallRoot "agent.toml"
 $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-$shouldStart = (Test-Path -LiteralPath $configPath -PathType Leaf) -and (
+$shouldStart = $PreservePause -ne "yes" -and (Test-Path -LiteralPath $configPath -PathType Leaf) -and (
   $null -eq $existingTask -or $existingTask.Settings.Enabled
 )
 $arguments = @()
@@ -76,6 +77,7 @@ $settings = New-ScheduledTaskSettingsSet `
   -StartWhenAvailable `
   -AllowStartIfOnBatteries `
   -DontStopIfGoingOnBatteries
+$settings.Enabled = $shouldStart
 Register-ScheduledTask `
   -TaskName $taskName `
   -Action $action `
@@ -87,6 +89,4 @@ Register-ScheduledTask `
 # Disabled is the sole pause authority, including installations not yet bound.
 if ($shouldStart) {
   Start-ScheduledTask -TaskName $taskName
-} else {
-  Disable-ScheduledTask -TaskName $taskName | Out-Null
 }

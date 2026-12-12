@@ -1,12 +1,13 @@
-"""发布门：档案完整性与逐版本真实 CLI 验收必须共同通过。"""
+"""发布门：档案完整性与目标版本真实 CLI 验收必须共同通过。"""
 
 from __future__ import annotations
+
 import argparse
-import json
 import hashlib
+import json
 from pathlib import Path
+
 from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
-from src.core.codex_contract.app_server_schema_manifest_contract import AppServerSchemaReviewStatus
 
 
 def implementation_digest() -> str:
@@ -78,92 +79,79 @@ def main() -> None:
         "cache invalidation rejects the prior product cursor",
         "real App Server restart and resume reject prior source_epoch cursor",
         "turn/steer and turn/interrupt terminal",
+        "real product bounded history cache miss, continuation and UTF-8 content",
+        "thread/items/list turn scope, independent cursors, asc/desc and empty boundary",
     }
-    versions = []
     current_implementation_digest = implementation_digest()
-    for manifest in AppServerManifestRegistry(arguments.protocol_root).load_manifests():
-        if manifest.header.review_status != AppServerSchemaReviewStatus.APPROVED:
-            continue
-        version = manifest.header.codex_version
-        version_required = set(required)
-        if manifest.detail.history_strategy in {"turns_page", "items_page"}:
-            version_required.add(
-                "real product bounded history cache miss, continuation and UTF-8 content"
+    manifest = AppServerManifestRegistry(arguments.protocol_root).recommended_manifest()
+    version = manifest.header.codex_version
+    report = json.loads(
+        (arguments.evidence_root / f"cli-{version}.json").read_text(encoding="utf-8")
+    )
+    if not (
+        report.get("implementation_digest") == current_implementation_digest
+        and report.get("scenario_version") == ACCEPTANCE_SCENARIO_VERSION
+        and report.get("binary_provenance", {}).get("artifacts")
+        and report.get("cleanup", {}).get("process_stopped") is True
+        and report.get("cleanup", {}).get("thread_deleted") is True
+        and report.get("model")
+        and report.get("passed")
+        and report.get("profile_verified")
+        and report.get("version") == version
+        and report.get("schema_digest") == manifest.detail.json_schema_bundle_sha256
+        and required.issubset(report.get("checks", []))
+    ):
+        raise RuntimeError(f"CLI {version} lacks matching end-to-end compatibility evidence.")
+    for suffix, cases in (
+        (
+            "",
+            (
+                ("file_change", "accept"),
+                ("file_change", "decline"),
+                ("file_change", "cancel"),
+                ("permissions", "decline"),
+            ),
+        ),
+        (
+            "-extra",
+            (
+                ("permissions", "accept"),
+                ("command", "accept"),
+                ("command", "decline"),
+                ("command", "cancel"),
+            ),
+        ),
+    ):
+        approval_report = json.loads(
+            (arguments.evidence_root / f"approvals{suffix}-{version}.json").read_text(
+                encoding="utf-8"
             )
-        if manifest.detail.history_strategy == "items_page":
-            version_required.add(
-                "thread/items/list turn scope, independent cursors, asc/desc and empty boundary"
-            )
-        report = json.loads(
-            (arguments.evidence_root / f"cli-{version}.json").read_text(encoding="utf-8")
         )
+        expected = {
+            f"real {kind} {decision} HTTP decision, original RPC result and terminal cleanup"
+            for kind, decision in cases
+        }
+        passed = {
+            item["name"]
+            for item in approval_report.get("scenarios", [])
+            if item.get("passed") is True
+        }
         if not (
-            report.get("implementation_digest") == current_implementation_digest
-            and report.get("scenario_version") == ACCEPTANCE_SCENARIO_VERSION
-            and report.get("binary_provenance", {}).get("artifacts")
-            and report.get("cleanup", {}).get("process_stopped") is True
-            and report.get("cleanup", {}).get("thread_deleted") is True
-            and report.get("model")
-            and report.get("passed")
-            and report.get("profile_verified")
-            and report.get("version") == version
-            and report.get("schema_digest") == manifest.detail.json_schema_bundle_sha256
-            and version_required.issubset(report.get("checks", []))
+            approval_report.get("passed") is True
+            and approval_report.get("scenario_version") == ACCEPTANCE_SCENARIO_VERSION
+            and approval_report.get("binary_provenance", {}).get("artifacts")
+            and approval_report.get("cleanup", {}).get("process_stopped") is True
+            and approval_report.get("model")
+            and approval_report.get("cli_version") == version
+            and approval_report.get("schema_digest")
+            == manifest.detail.json_schema_bundle_sha256
+            and approval_report.get("implementation_digest") == current_implementation_digest
+            and expected.issubset(passed)
         ):
-            raise RuntimeError(f"CLI {version} lacks matching end-to-end compatibility evidence.")
-        for suffix, cases in (
-            (
-                "",
-                (
-                    ("file_change", "accept"),
-                    ("file_change", "decline"),
-                    ("file_change", "cancel"),
-                    ("permissions", "decline"),
-                ),
-            ),
-            (
-                "-extra",
-                (
-                    ("permissions", "accept"),
-                    ("command", "accept"),
-                    ("command", "decline"),
-                    ("command", "cancel"),
-                ),
-            ),
-        ):
-            approval_report = json.loads(
-                (arguments.evidence_root / f"approvals{suffix}-{version}.json").read_text(
-                    encoding="utf-8"
-                )
+            raise RuntimeError(
+                f"CLI {version} lacks matching product approval evidence ({suffix or 'core'})."
             )
-            expected = {
-                f"real {kind} {decision} HTTP decision, original RPC result and terminal cleanup"
-                for kind, decision in cases
-            }
-            passed = {
-                item["name"]
-                for item in approval_report.get("scenarios", [])
-                if item.get("passed") is True
-            }
-            if not (
-                approval_report.get("passed") is True
-                and approval_report.get("scenario_version") == ACCEPTANCE_SCENARIO_VERSION
-                and approval_report.get("binary_provenance", {}).get("artifacts")
-                and approval_report.get("cleanup", {}).get("process_stopped") is True
-                and approval_report.get("model")
-                and approval_report.get("cli_version") == version
-                and approval_report.get("schema_digest")
-                == manifest.detail.json_schema_bundle_sha256
-                and approval_report.get("implementation_digest") == current_implementation_digest
-                and expected.issubset(passed)
-            ):
-                raise RuntimeError(
-                    f"CLI {version} lacks matching product approval evidence ({suffix or 'core'})."
-                )
-        versions.append(version)
-    if not versions:
-        raise RuntimeError("No reviewed CLI profiles.")
-    print(json.dumps({"verified_versions": versions}))
+    print(json.dumps({"verified_versions": [version]}))
 
 
 if __name__ == "__main__":

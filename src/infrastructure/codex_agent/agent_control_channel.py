@@ -190,6 +190,7 @@ from src.infrastructure.codex_agent.app_server_jsonrpc_client import AppServerPr
 from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
 from src.infrastructure.codex_agent.app_server_process_supervisor import (
+    AppServerIncompatibleError,
     AppServerProcessHandle,
     AppServerProcessSupervisor,
 )
@@ -372,8 +373,10 @@ class AgentControlChannel:
             max_source_bytes=settings.agent.max_app_server_line_bytes
         )
         self._history_window_cache = AgentThreadHistoryWindowCache()
-        self._app_server_protocol_adapter = AppServerProtocolAdapter()
+        self._manifest_registry = AppServerManifestRegistry()
+        self._app_server_protocol_adapter = AppServerProtocolAdapter(manifest_registry=self._manifest_registry)
         self._supervisor = AppServerProcessSupervisor(
+            manifest_registry=self._manifest_registry,
             codex_binary=settings.agent.codex_binary,
             max_line_bytes=settings.agent.max_app_server_line_bytes,
             notification_handler=self._accept_app_server_notification,
@@ -547,6 +550,19 @@ class AgentControlChannel:
     async def _start_local_runtime(self) -> AppServerProcessHandle | None:
         try:
             handle = await self._supervisor.start()
+        except AppServerIncompatibleError as exc:
+            if self._protocol_version != CodexConnectionProtocolVersion.V2:
+                raise
+            compatibility = self._manifest_registry.evaluate_runtime(
+                CodexConnectionCompatibilityTuple(
+                    codex_version=self._supervisor.observed_version,
+                    agent_protocol_version=self._settings.protocol.agent_schema_version.value,
+                    capabilities=frozenset(),
+                )
+            )
+            self._local_issue = compatibility.reason.value
+            self._logger.warning("本机执行暂不可用：%s", exc)
+            return None
         except (OSError, RuntimeError, ValueError, AppServerRpcError) as exc:
             await self._supervisor.stop()
             self._local_issue = (
@@ -556,7 +572,7 @@ class AgentControlChannel:
             if self._protocol_version != CodexConnectionProtocolVersion.V2:
                 raise
             return None
-        compatibility = AppServerManifestRegistry().evaluate_runtime(
+        compatibility = self._manifest_registry.evaluate_runtime(
             CodexConnectionCompatibilityTuple(
                 codex_version=handle.codex_version,
                 agent_protocol_version=self._settings.protocol.agent_schema_version.value,
@@ -572,14 +588,21 @@ class AgentControlChannel:
             else compatibility.reason.value
         )
         self._app_server_protocol_adapter = AppServerProtocolAdapter(
-            codex_version=handle.codex_version
+            codex_version=handle.codex_version, manifest_registry=self._manifest_registry
         )
         self._execution_paused = False
         return handle
 
     async def _retry_local_runtime(self) -> None:
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(30 if self._local_issue == "app_server_start_failed" else 3)
+            # 安装中可能暂时找不到入口；不对同一不兼容文件重复拉起 CLI。
+            if self._supervisor.observed_version and self._local_issue != "app_server_start_failed":
+                try:
+                    if not self._supervisor.entry_changed():
+                        continue
+                except OSError:
+                    continue
             if await self._start_local_runtime() is not None:
                 return
 
@@ -646,7 +669,7 @@ class AgentControlChannel:
                     host_id=str(self._settings.agent.host_id),
                     app_server_instance_id=handle.instance_id if handle else "unavailable",
                     process_id=os.getpid(),
-                    codex_version=handle.codex_version if handle else None,
+                    codex_version=handle.codex_version if handle else self._supervisor.observed_version,
                     occurred_at=datetime.now(UTC),
                 ),
                 detail=AgentLifecycleDiagnosticDetail(
@@ -1251,6 +1274,8 @@ class AgentControlChannel:
                 raise ValueError("当前连接未协商正文读取。")
             handle = self._supervisor.handle
             self._require_command_admission(command, epoch)
+            if handle.profile is None:
+                raise ValueError("未通过协议校验，无法读取正文。")
             await AgentContentQueryHandler(
                 host_id=self._settings.agent.host_id,
                 key_id=self._settings.agent.key_id,
@@ -1258,9 +1283,6 @@ class AgentControlChannel:
                 cache=self._history_window_cache,
                 budgets=self._content_budgets,
                 timeline_store=self._timeline_store,
-                strategy=handle.profile.detail.history_strategy
-                if handle.profile
-                else "unavailable",
                 sanitize=self._sanitize_thread_read_product_result,
                 sanitize_source=self._sanitize_history_source_item,
                 validate_workspace=self._workspace_registry.resolve_root,
@@ -1286,12 +1308,6 @@ class AgentControlChannel:
             worktree_port=self._worktree_port,
             execution_root_store=self._execution_root_store,
             workspace_registry=self._workspace_registry,
-            allow_experimental_api=bool(
-                self._supervisor.handle.profile
-                and self._supervisor.handle.profile.detail.allow_experimental_api
-                and self._supervisor.handle.profile.detail.history_strategy
-                in {"turns_page", "items_page"}
-            ),
             workspace_settings_handler=self._apply_project_settings,
             execution_settings_resolver=self._resolve_project_parameters,
         )
@@ -1525,7 +1541,7 @@ class AgentControlChannel:
                     execution_lease_supported=True,
                     lease_request_id=self._begin_lease_request(),
                     agent_version=self._settings.protocol.agent_version,
-                    codex_version=handle.codex_version if handle else None,
+                    codex_version=handle.codex_version if handle else self._supervisor.observed_version,
                     app_server_schema_digest=handle.schema_digest if handle else None,
                     app_server_state="ready" if handle else "unavailable",
                     capabilities=handle.profile.detail.capabilities

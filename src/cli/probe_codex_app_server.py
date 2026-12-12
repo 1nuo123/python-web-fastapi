@@ -14,17 +14,14 @@ from typing import Final, cast
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from src.core.codex_contract.app_server_jsonrpc_contract import JsonRpcId
-from src.core.codex_contract.app_server_schema_manifest_contract import (
-    AppServerSchemaManifestEnvelope,
-)
 from src.domain.codex.agent_command_policy import read_upstream_identifiers
 from src.infrastructure.codex_agent.app_server_jsonrpc_client import AppServerProtocolWarning
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_process_supervisor import (
     AppServerProcessSupervisor,
 )
 
 DEFAULT_CODEX_EXECUTABLE: Final = "codex"
-DEFAULT_MANIFEST_PATH: Final = Path("protocol/codex_app_server/0.145.0/manifest.json")
 PROBE_PROMPT: Final = (
     "Reply exactly PHASE2_OK. Do not use tools, execute commands, or modify files."
 )
@@ -80,15 +77,18 @@ class CodexAppServerCompatibilityProbe:
         *,
         codex_binary: str,
         workspace: Path,
-        manifest_path: Path,
+        manifest_path: Path | None,
         run_turn: bool,
         run_core: bool = False,
     ) -> None:
         self._codex_binary = codex_binary
         self._workspace = workspace.resolve(strict=True)
-        self._manifest = AppServerSchemaManifestEnvelope.model_validate_json(
-            manifest_path.read_text(encoding="utf-8")
-        )
+        registry = AppServerManifestRegistry(manifest_path.parent.parent if manifest_path else None)
+        self._manifest = registry.recommended_manifest()
+        if manifest_path and (
+            manifest_path.name != "manifest.json" or manifest_path.parent.name != registry.release_version
+        ):
+            raise ValueError("请选择当前发布版本的 manifest.json。")
         self._run_turn = run_turn
         self._run_core = run_core
         self._active_turn_id: str | None = None
@@ -101,6 +101,7 @@ class CodexAppServerCompatibilityProbe:
         self._notifications: asyncio.Queue[tuple[str, JsonValue]] = asyncio.Queue()
         self._supervisor = AppServerProcessSupervisor(
             codex_binary=codex_binary,
+            manifest_registry=registry,
             max_line_bytes=4_194_304,
             notification_handler=self._record_notification,
             request_handler=self._reject_server_request,
@@ -403,7 +404,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="验证真实Codex App Server Phase 2主链路")
     parser.add_argument("--codex-bin", default=DEFAULT_CODEX_EXECUTABLE)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
-    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST_PATH)
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--skip-turn", action="store_true")
     parser.add_argument(
         "--core",

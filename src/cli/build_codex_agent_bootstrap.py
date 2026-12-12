@@ -239,8 +239,6 @@ class CodexAgentBootstrapCli:
         parser.add_argument("--development-origin")
         parser.add_argument("--local-origin")
         parser.add_argument("--agent-version", required=True)
-        parser.add_argument("--expected-codex-version")
-        parser.add_argument("--app-server-schema-digest")
         parser.add_argument("--enable-release", action="store_true")
         parser.add_argument("--release-repository-url")
         parser.add_argument("--repository-host", action="append", default=[])
@@ -252,11 +250,7 @@ class CodexAgentBootstrapCli:
         parser.add_argument("--trusted-root-file-name", default="root.json")
         parser.add_argument("--minimum-security-version")
         arguments = parser.parse_args(argv)
-        profile = AppServerManifestRegistry().recommended_manifest(arguments.expected_codex_version)
-        if arguments.app_server_schema_digest is not None and (
-            arguments.app_server_schema_digest != profile.detail.json_schema_bundle_sha256
-        ):
-            parser.error("bootstrap摘要必须匹配Registry中的已审核协议档案。")
+        profile = AppServerManifestRegistry().recommended_manifest()
         deployment_state: Literal["configured", "development", "local", "unconfigured"] = (
             "configured"
         )

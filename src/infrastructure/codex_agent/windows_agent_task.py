@@ -3,30 +3,32 @@
 from __future__ import annotations
 
 import csv
-import json
 import os
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from io import StringIO
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 import psutil
 
 from src.infrastructure.codex_agent.agent_deployment_profile import AgentDeploymentProfile
+from src.infrastructure.codex_agent.agent_executable_selector import AGENT_EXECUTABLE_FILE_NAME
 from src.infrastructure.process.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
     WindowsSubprocessLogCategory,
     WindowsSubprocessRequest,
-    WindowsSubprocessResult,
 )
 
 CODEX_AGENT_TASK_NAME_PREFIX: Final = "CodexRemoteAgent"
 CURRENT_USER_SID_COMMAND: Final = "whoami.exe"
-POWERSHELL_EXECUTABLE: Final = "powershell.exe"
 WINDOWS_SID_PATTERN: Final = re.compile(r"^S-1-(?:\d+-)+\d+$", re.IGNORECASE)
+# Task Scheduler 2.0 TASK_STATE values.
+TASK_STATES: Final = {1: "Disabled", 2: "Queued", 3: "Ready", 4: "Running"}
 RUNNING_TASK_STATES: Final = frozenset({"Running", "Queued"})
 TASK_CONTROL_TIMEOUT_SECONDS: Final = 15.0
 TASK_STATE_POLL_INTERVAL_SECONDS: Final = 0.2
@@ -42,31 +44,6 @@ class AgentLifecycleState(StrEnum):
     STOPPING = "stopping"
     STOPPED = "stopped"
     FAILED = "failed"
-
-
-READ_TASK_STATUS_SCRIPT: Final = """
-$ErrorActionPreference = 'Stop'
-$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-$taskName = $env:CODEX_REMOTE_AGENT_TASK_NAME
-$task = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
-$info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
-[pscustomobject]@{
-  state = $task.State.ToString()
-  last_task_result = [int64]$info.LastTaskResult
-} | ConvertTo-Json -Compress
-"""
-START_TASK_SCRIPT: Final = """
-$ErrorActionPreference = 'Stop'
-$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-Enable-ScheduledTask -TaskName $env:CODEX_REMOTE_AGENT_TASK_NAME -ErrorAction Stop | Out-Null
-Start-ScheduledTask -TaskName $env:CODEX_REMOTE_AGENT_TASK_NAME -ErrorAction Stop
-"""
-STOP_TASK_SCRIPT: Final = """
-$ErrorActionPreference = 'Stop'
-$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-Disable-ScheduledTask -TaskName $env:CODEX_REMOTE_AGENT_TASK_NAME -ErrorAction Stop | Out-Null
-Stop-ScheduledTask -TaskName $env:CODEX_REMOTE_AGENT_TASK_NAME -ErrorAction Stop
-"""
 
 
 class WindowsAgentTaskError(OSError):
@@ -114,8 +91,9 @@ class PsutilWindowsAgentRunProcessBackend:
     def __init__(self, *, config_path: Path, executable_path: Path | None = None) -> None:
         self._config_path = self._normalize_path(config_path)
         self._executable_path = self._normalize_path(
-            executable_path or config_path.parent / "codex-remote-agent.exe"
+            executable_path or config_path.parent / AGENT_EXECUTABLE_FILE_NAME
         )
+        self._releases_root = Path(self._normalize_path(config_path.parent / "releases"))
 
     def stop_all(self) -> None:
         processes = list(self._iter_matching_processes())
@@ -153,7 +131,11 @@ class PsutilWindowsAgentRunProcessBackend:
                 arguments = process.info["cmdline"]
                 if executable is None or not arguments:
                     continue
-                if self._normalize_path(executable) != self._executable_path:
+                path = Path(self._normalize_path(executable))
+                if str(path) != self._executable_path and not (
+                    path.name == AGENT_EXECUTABLE_FILE_NAME
+                    and path.is_relative_to(self._releases_root)
+                ):
                     continue
                 if self._matches_run_command([str(argument) for argument in arguments]):
                     matched.append(process)
@@ -175,55 +157,46 @@ class PsutilWindowsAgentRunProcessBackend:
         return os.path.normcase(os.path.abspath(os.fspath(path)))
 
 
-class PowerShellWindowsAgentTaskBackend:
-    """使用 Windows ScheduledTasks 模块控制当前用户任务。"""
+class WindowsSchedulerTaskBackend:
+    """直接访问本机计划任务，不为每次状态刷新生成 PowerShell 进程。"""
 
-    def __init__(self, launcher: WindowsSubprocessLauncher | None = None) -> None:
-        self._launcher = launcher or WindowsSubprocessLauncher()
+    @contextmanager
+    def _task(self, task_name: str) -> Iterator[Any]:
+        import pythoncom
+        from win32com.client.dynamic import Dispatch
+
+        # 设置窗口的操作与轮询可在不同线程上执行，COM 对象只在本次调用中使用。
+        try:
+            pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+            try:
+                service = Dispatch("Schedule.Service")
+                service.Connect()
+                yield service.GetFolder("\\").GetTask(task_name)
+            finally:
+                pythoncom.CoUninitialize()
+        except pythoncom.com_error as exc:
+            raise WindowsAgentTaskError(
+                f"Agent 计划任务操作失败（0x{exc.hresult & 0xFFFFFFFF:08X}），请检查安装状态。"
+            ) from exc
 
     def read_status(self, task_name: str) -> WindowsAgentTaskStatus:
-        completed = self._run(READ_TASK_STATUS_SCRIPT, task_name)
-        try:
-            payload = json.loads(completed.stdout)
+        with self._task(task_name) as task:
             return WindowsAgentTaskStatus(
-                state=str(payload["state"]),
-                last_task_result=int(payload["last_task_result"]),
+                state=TASK_STATES.get(task.State, "Unknown"),
+                last_task_result=int(task.LastTaskResult),
             )
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise WindowsAgentTaskError("无法解析 Agent 计划任务状态。") from exc
 
     def start(self, task_name: str) -> None:
-        self._run(START_TASK_SCRIPT, task_name)
+        with self._task(task_name) as task:
+            if not task.Enabled:
+                task.Enabled = True
+            task.Run(None)
 
     def stop(self, task_name: str) -> None:
-        self._run(STOP_TASK_SCRIPT, task_name)
-
-    def _run(
-        self,
-        script: str,
-        task_name: str,
-    ) -> WindowsSubprocessResult:
-        completed = self._launcher.run(
-            WindowsSubprocessRequest(
-                argv=(
-                    POWERSHELL_EXECUTABLE,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    script,
-                ),
-                environment={**os.environ, "CODEX_REMOTE_AGENT_TASK_NAME": task_name},
-                timeout_seconds=TASK_CONTROL_TIMEOUT_SECONDS,
-                log_category=WindowsSubprocessLogCategory.POWERSHELL,
-            )
-        )
-        if completed.return_code == 0:
-            return completed
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        suffix = f"：{detail}" if detail else "。"
-        raise WindowsAgentTaskError(f"Agent 计划任务操作失败{suffix}")
+        with self._task(task_name) as task:
+            task.Enabled = False
+            if task.GetInstances(0).Count:
+                task.Stop(0)
 
 
 class WindowsAgentTaskIdentityResolver:
@@ -282,7 +255,7 @@ class WindowsAgentTaskController:
                 deployment_profile=deployment_profile
             ).resolve_current_user_task_name()
         )
-        self._backend = backend or PowerShellWindowsAgentTaskBackend()
+        self._backend = backend or WindowsSchedulerTaskBackend()
         self._run_process_backend = run_process_backend or (
             PsutilWindowsAgentRunProcessBackend(config_path=config_path)
             if config_path is not None

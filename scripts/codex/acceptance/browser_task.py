@@ -110,7 +110,7 @@ def _diagnostic_error(exc) -> dict:
 
 
 async def read_browser_history(client, thread_id: str) -> dict:
-    """0.145 官方分页读取；不能用 includeTurns=true 读取分页线程。"""
+    """通过官方分页入口读取线程历史。"""
     async with asyncio.timeout(30):
         metadata = await client.request(
             "thread/read", {"threadId": thread_id, "includeTurns": False}, timeout_seconds=15
@@ -179,7 +179,7 @@ async def run_browser_task(
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
     report.update(
-        cli_version=channel._settings.protocol.expected_codex_version,
+        cli_version=channel._supervisor.observed_version,
         implementation_digest=implementation_digest(),
         environment="Production Nuxt browser, isolated control plane, real Agent/CLI; not production proxy/database/MSI",
         browser_report=str(output),

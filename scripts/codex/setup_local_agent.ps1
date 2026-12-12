@@ -32,11 +32,6 @@ if ($DeploymentProfile -eq "development") {
 
 Push-Location $repositoryRoot
 try {
-    $profileJson = & uv run python -c "from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry; print(AppServerManifestRegistry().recommended_manifest().model_dump_json())"
-    if ($LASTEXITCODE -ne 0) { throw "Recommended Codex profile is not approved." }
-    $profile = $profileJson | ConvertFrom-Json
-    $codexVersion = [string]$profile.header.codex_version
-    $schemaDigest = [string]$profile.detail.json_schema_bundle_sha256
     $agentSetupArguments = @(
         "--deployment-profile", $DeploymentProfile,
         "--config", $configPath,
@@ -48,9 +43,7 @@ try {
         "--workspace-root", $workspaceRoot,
         "--workspace-key", "fastapi-work",
         "--workspace-name", "FastAPI Backend",
-        "--codex-version", $codexVersion,
-        "--codex-binary", $CodexBinary,
-        "--schema-digest", $schemaDigest
+        "--codex-binary", $CodexBinary
     )
     if ($DeploymentProfile -eq "development") {
         $agentSetupArguments += @(

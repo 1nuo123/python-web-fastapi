@@ -117,7 +117,6 @@ class AgentCommandExecutor:
         worktree_port: GitWorktreePort | None = None,
         execution_root_store: AgentExecutionRootStore | None = None,
         workspace_registry: AgentWorkspaceRegistry | None = None,
-        allow_experimental_api: bool = False,
         workspace_settings_handler: AgentApprovalReplyHandler | None = None,
         execution_settings_resolver: Callable[[str, str, str], Awaitable[dict[str, JsonValue]]]
         | None = None,
@@ -136,7 +135,6 @@ class AgentCommandExecutor:
         self._worktree_port = worktree_port
         self._execution_root_store = execution_root_store
         self._workspace_registry = workspace_registry
-        self._allow_experimental_api = allow_experimental_api
         self._workspace_settings_handler = workspace_settings_handler
         self._execution_settings_resolver = execution_settings_resolver
 
@@ -280,12 +278,8 @@ class AgentCommandExecutor:
                         command.command_type == "thread.read"
                         and request.params.get("includeTurns") is True
                         and isinstance(thread_id, str)
-                        and self._allow_experimental_api
                     ):
-                        # Codex 0.145 rejects thread/read(includeTurns=true)
-                        # for paginated threads. Read metadata first, then use
-                        # the audited turns/list pagination method and return
-                        # the existing thread/read result shape to consumers.
+                        # 分页线程只通过 turns/list 取历史，thread/read 只取元数据。
                         remaining = command_deadline - asyncio.get_running_loop().time()
                         if remaining <= 0:
                             raise TimeoutError("thread/read分页读取超时。")
@@ -570,7 +564,7 @@ class AgentCommandExecutor:
         deadline: float,
         operation_id: str,
     ) -> JsonValue:
-        """将 0.145 的 turns/list 分页合成为既有 thread/read 结果。"""
+        """无窗口请求仍按页读取，限制合并后的大小。"""
 
         if not isinstance(metadata, Mapping):
             raise ValueError("thread/read元数据响应必须是对象。")

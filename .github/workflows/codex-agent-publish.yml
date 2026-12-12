@@ -12,10 +12,6 @@ on:
       public_origin:
         description: Public HTTPS origin for API, WSS, device verification, and website
         required: true
-      expected_codex_version:
-        description: Optional reviewed bootstrap profile override (empty uses release.json)
-        required: false
-        default: ""
       release_repository:
         description: Public repository that stores the MSI and TUF repository
         required: true
@@ -123,7 +119,6 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           PUBLIC_ORIGIN: ${{ inputs.public_origin }}
-          EXPECTED_CODEX_VERSION: ${{ inputs.expected_codex_version }}
         run: |
           New-Item -ItemType Directory -Force dist/installer-payload | Out-Null
           Copy-Item -LiteralPath dist/signed-build/codex-remote-agent.exe -Destination dist/installer-payload/codex-remote-agent.exe
@@ -131,8 +126,6 @@ jobs:
           Copy-Item -LiteralPath dist/trust/root.json -Destination dist/installer-payload/root.json
           $buildRecord = Get-Content -Raw -Encoding UTF8 dist/signed-build/release-build.json | ConvertFrom-Json
           $repositoryHost = ([Uri]$buildRecord.cdn_base_url).DnsSafeHost.ToLowerInvariant()
-          $profileArguments = @()
-          if ($env:EXPECTED_CODEX_VERSION) { $profileArguments += @("--expected-codex-version", $env:EXPECTED_CODEX_VERSION) }
           uv run python -m src.cli.build_codex_agent_bootstrap `
             --output dist/installer-payload/agent-bootstrap.toml `
             --public-origin "$env:PUBLIC_ORIGIN" `
@@ -142,7 +135,7 @@ jobs:
             --authenticode-signer-sha256 "$($buildRecord.authenticode_signer_sha256)" `
             --trusted-root-file-name root.json `
             --minimum-security-version "$($buildRecord.minimum_security_version)" `
-            --enable-release @profileArguments
+            --enable-release
       - name: Build per-user MSI
         shell: pwsh
         env:

@@ -1,4 +1,4 @@
-"""Codex App Server 0.145 事件到稳定浏览器产品事件的转换。"""
+"""Codex App Server 事件到稳定浏览器产品事件的转换。"""
 
 from __future__ import annotations
 

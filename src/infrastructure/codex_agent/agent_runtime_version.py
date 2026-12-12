@@ -10,6 +10,7 @@ from src.infrastructure.artifact_release.signed_activation import (
     load_active_artifact_version,
 )
 
+AGENT_SOURCE_VERSION = "0.2.0"
 AGENT_EXECUTABLE_FILE_NAME = "codex-remote-agent.exe"
 
 

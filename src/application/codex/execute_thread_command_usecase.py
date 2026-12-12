@@ -165,7 +165,7 @@ class ExecuteCodexThreadCommandUsecase:
 
         params: dict[str, JsonValue] = {
             "threadId": upstream_thread_id,
-            # 官方 0.145.0 字段把 HTTP 重试身份贯穿到上游 turn。
+            # 将 HTTP 重试身份贯穿到上游 turn。
             "clientUserMessageId": str(client_operation_id),
             "input": [{"type": "text", "text": message, "text_elements": []}],
         }

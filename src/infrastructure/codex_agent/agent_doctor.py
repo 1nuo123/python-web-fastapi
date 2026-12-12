@@ -7,7 +7,6 @@ import logging
 import os
 import socket
 import sqlite3
-import subprocess
 import time
 from urllib.parse import urlparse
 
@@ -40,13 +39,11 @@ from src.infrastructure.codex_agent.agent_secret_store import (
 from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
 from src.infrastructure.codex_agent.app_server_process_supervisor import (
+    AppServerIncompatibleError,
     AppServerProcessSupervisor,
-    CodexProcessSupport,
 )
 from src.infrastructure.process.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
-    WindowsSubprocessLogCategory,
-    WindowsSubprocessRequest,
 )
 from src.infrastructure.resource_slot.shared_async_http_client import SharedAsyncHttpClient
 
@@ -66,17 +63,32 @@ class AgentDoctor:
         self._secret_store = secret_store
         self._device_key_store = device_key_store
         self._subprocess_launcher = subprocess_launcher or WindowsSubprocessLauncher()
-        self._observed_schema_digest: str | None = None
+        self._registry = AppServerManifestRegistry()
 
     async def run(self, *, local_only: bool = False) -> AgentDoctorReport:
         """执行本地版本、SQLite、目录、DPAPI 与控制面 DNS 检查。"""
 
+        async def ignore(*_args: object) -> None:
+            return None
+
+        supervisor = AppServerProcessSupervisor(
+            codex_binary=self._settings.agent.codex_binary,
+            max_line_bytes=self._settings.agent.max_app_server_line_bytes,
+            notification_handler=ignore,
+            request_handler=ignore,
+            warning_handler=ignore,
+            logger=logging.getLogger(__name__),
+            manifest_registry=self._registry,
+            subprocess_launcher=self._subprocess_launcher,
+        )
+        self._observed_schema_digest: str | None = None
+        protocol = await self._check_local_protocol(supervisor, health_only=local_only)
         checks = [
             self._check_state_database(),
             self._check_workspaces(),
-            self._check_codex_binary(),
+            self._check_codex_binary(supervisor.observed_version),
             self._check_secret_store(),
-            await self._check_local_protocol(health_only=local_only),
+            protocol,
             self._check_runtime(),
             AgentDoctorCheck(
                 name="device_authentication",
@@ -90,33 +102,23 @@ class AgentDoctor:
                 [await self._check_control_plane_dns(), await self._check_control_plane_service()]
             )
         exit_code = self._choose_exit_code(tuple(checks))
-        codex_version = self._read_codex_version_safely()
         return AgentDoctorReport(
             agent_version=self._settings.protocol.agent_version,
-            codex_version=codex_version,
+            codex_version=supervisor.observed_version,
             schema_digest=self._observed_schema_digest,
             state_database=self._settings.agent.state_database,
             checks=tuple(checks),
             exit_code=exit_code,
         )
 
-    async def _check_local_protocol(self, *, health_only: bool = False) -> AgentDoctorCheck:
-        async def ignore(*_args: object) -> None:
-            return None
-
+    async def _check_local_protocol(
+        self, supervisor: AppServerProcessSupervisor, *, health_only: bool = False
+    ) -> AgentDoctorCheck:
         try:
-            supervisor = AppServerProcessSupervisor(
-                codex_binary=self._settings.agent.codex_binary,
-                max_line_bytes=self._settings.agent.max_app_server_line_bytes,
-                notification_handler=ignore,
-                request_handler=ignore,
-                warning_handler=ignore,
-                logger=logging.getLogger(__name__),
-            )
             try:
                 handle = await supervisor.start()
                 self._observed_schema_digest = handle.schema_digest
-                compatibility = AppServerManifestRegistry().evaluate_runtime(
+                compatibility = self._registry.evaluate_runtime(
                     CodexConnectionCompatibilityTuple(
                         codex_version=handle.codex_version,
                         agent_protocol_version=self._settings.protocol.agent_schema_version.value,
@@ -162,6 +164,13 @@ class AgentDoctor:
                 )
             finally:
                 await supervisor.stop()
+        except AppServerIncompatibleError as exc:
+            return AgentDoctorCheck(
+                name="app_server",
+                state=AgentDoctorCheckState.BLOCKED,
+                reason_code="codex_protocol_incompatible",
+                detail=str(exc),
+            )
         except (OSError, RuntimeError, ValueError, AppServerRpcError) as exc:
             return AgentDoctorCheck(
                 name="app_server",
@@ -265,26 +274,25 @@ class AgentDoctor:
                 reason_code="workspace_root_unavailable",
             )
 
-    def _check_codex_binary(self) -> AgentDoctorCheck:
-        try:
-            version = self._read_codex_version()
-            if AppServerManifestRegistry().select(version) is None:
-                return AgentDoctorCheck(
-                    name="codex_binary",
-                    state=AgentDoctorCheckState.WARN,
-                    reason_code="codex_version_unreviewed",
-                )
-            return AgentDoctorCheck(
-                name="codex_binary",
-                state=AgentDoctorCheckState.PASS,
-                reason_code="codex_binary_ok",
-            )
-        except (OSError, subprocess.SubprocessError, ValueError):
+    def _check_codex_binary(self, version: str | None) -> AgentDoctorCheck:
+        if version is None:
             return AgentDoctorCheck(
                 name="codex_binary",
                 state=AgentDoctorCheckState.BLOCKED,
                 reason_code="codex_binary_unavailable",
             )
+        if version != self._registry.release_version:
+            return AgentDoctorCheck(
+                name="codex_binary",
+                state=AgentDoctorCheckState.BLOCKED,
+                reason_code="codex_version_unreviewed",
+                detail=f"已检测到 {version}，需要 Codex CLI {self._registry.release_version}。",
+            )
+        return AgentDoctorCheck(
+            name="codex_binary",
+            state=AgentDoctorCheckState.PASS,
+            reason_code="codex_binary_ok",
+        )
 
     def _check_secret_store(self) -> AgentDoctorCheck:
         if self._settings.protocol.agent_schema_version is CodexConnectionProtocolVersion.V2:
@@ -355,29 +363,6 @@ class AgentDoctor:
             detail=f"本机DNS耗时{elapsed_ms}毫秒；代理可能使用远端DNS，不代表TLS或WSS已通过。",
         )
 
-    def _read_codex_version_safely(self) -> str | None:
-        try:
-            return self._read_codex_version()
-        except (OSError, subprocess.SubprocessError, ValueError):
-            return None
-
-    def _read_codex_version(self) -> str:
-        command = CodexProcessSupport.resolve_command(self._settings.agent.codex_binary)
-        completed = self._subprocess_launcher.run(
-            WindowsSubprocessRequest(
-                argv=(*command, "--version"),
-                environment=CodexProcessSupport.build_standalone_environment(),
-                timeout_seconds=10,
-                log_category=WindowsSubprocessLogCategory.CODEX,
-            )
-        )
-        if completed.return_code != 0:
-            raise OSError("本机Codex版本读取失败。")
-        tokens = completed.stdout.strip().split()
-        if not tokens:
-            raise ValueError("本机Codex未返回版本。")
-        return tokens[-1]
-
     def _choose_exit_code(self, checks: tuple[AgentDoctorCheck, ...]) -> AgentDoctorExitCode:
         if any(
             item.state == AgentDoctorCheckState.FAILED
@@ -390,7 +375,7 @@ class AgentDoctor:
         if any(
             item.state in {AgentDoctorCheckState.WARN, AgentDoctorCheckState.FAILED}
             and item.reason_code
-            not in {"device_identity_not_probed", "codex_version_unreviewed", "agent_not_running"}
+            not in {"device_identity_not_probed", "agent_not_running"}
             for item in checks
         ):
             return AgentDoctorExitCode.USER_ACTION_REQUIRED
