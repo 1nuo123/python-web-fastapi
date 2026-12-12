@@ -105,19 +105,10 @@ class CodexProtocolMapper:
         *,
         workspace_id: UUID | None,
     ) -> CodexProductEvent | None:
-        if workspace_id is None and event.method in {
-            "thread/started",
-            "thread/status/changed",
-            "thread/name/updated",
-            "thread/archived",
-            "thread/unarchived",
-            "thread/closed",
-        }:
-            # thread/started 可以早于创建结果。项目身份尚未物化时不发布空 UUID，
-            # 后续结果和索引快照会通过同一身份入口发布完整线程。
-            return None
         if event.detail is not None:
             return self._map_typed_event(event, workspace_id=workspace_id)
+        if workspace_id is None and event.method in {"thread/started", "thread/status/changed"}:
+            return None
         params = self._mapping(event.params)
         if params is None:
             return self._warning(event, "App Server事件参数不是对象。")
@@ -165,7 +156,7 @@ class CodexProtocolMapper:
                 {
                     "thread": {
                         "host_id": str(event.host_id),
-                        "workspace_id": str(workspace_id) if workspace_id else "",
+                        "workspace_id": str(workspace_id),
                         "upstream_thread_id": thread_id,
                         "status": self._status(params.get("status")),
                     }
@@ -288,6 +279,12 @@ class CodexProtocolMapper:
         """直接消费 v2 判别联合，避免回退到有损字典协议。"""
 
         detail = event.detail
+        # Thread notifications can precede the creation result. The result and
+        # index snapshot supply the workspace identity required by thread.updated.
+        if workspace_id is None and isinstance(
+            detail, (AgentThreadChangedEventDetail, AgentThreadMetadataChangedEventDetail)
+        ):
+            return None
         if isinstance(detail, AgentGapEventDetail):
             return self._event(
                 event,
@@ -316,7 +313,7 @@ class CodexProtocolMapper:
                 {
                     "thread": {
                         "host_id": str(event.host_id),
-                        "workspace_id": str(workspace_id) if workspace_id else "",
+                        "workspace_id": str(workspace_id),
                         "upstream_thread_id": thread.thread_id,
                         **self._thread_title_fields(thread.display_name),
                         "model": thread.model_id,
@@ -344,7 +341,7 @@ class CodexProtocolMapper:
                 {
                     "thread": {
                         "host_id": str(event.host_id),
-                        "workspace_id": str(workspace_id) if workspace_id else "",
+                        "workspace_id": str(workspace_id),
                         "upstream_thread_id": detail.thread_id,
                         **self._thread_title_fields(detail.display_name),
                         "archived": detail.archived,

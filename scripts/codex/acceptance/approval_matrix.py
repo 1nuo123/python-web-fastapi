@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 import httpx
 
-from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
-from src.domain.codex.agent_command_policy import calculate_agent_request_digest
 from scripts.codex.verify_compatibility_release import (
     implementation_digest,
     binary_evidence,
@@ -21,7 +18,6 @@ from scripts.codex.verify_compatibility_release import (
 async def run_approval_matrix(
     channel,
     *,
-    actor,
     journal,
     origin: str,
     certificate: Path,
@@ -69,6 +65,13 @@ async def run_approval_matrix(
         browser.headers.update(
             {"Authorization": "Bearer " + login.json()["data"]["access_token"], "Origin": origin}
         )
+        host_path = f"/codex/hosts/{channel._settings.agent.host_id}"
+        workspaces = await browser.get(f"{host_path}/workspaces")
+        workspaces.raise_for_status()
+        workspace_id = next(
+            item["workspace_id"] for item in workspaces.json()["data"]["items"]
+            if item["agent_workspace_key"] == "acceptance"
+        )
         cases = (
             ("file_change", "accept"),
             ("file_change", "decline"),
@@ -95,24 +98,6 @@ async def run_approval_matrix(
             browser.headers["Authorization"] = "Bearer " + login.json()["data"]["access_token"]
             filename = f"approval-{decision}.txt"
             effective = await channel._project_execution.resolve("acceptance", client)
-            params = {"workspace_key": "acceptance"}
-            command = CodexAgentCommand(
-                command_id=uuid4(),
-                operation_id=uuid4(),
-                host_id=channel._settings.agent.host_id,
-                command_type="thread.start",
-                params=params,
-                sandbox_mode=effective.sandbox_mode,
-                approval_policy=effective.approval_policy,
-                request_digest=calculate_agent_request_digest(
-                    "thread.start",
-                    params,
-                    sandbox_mode=effective.sandbox_mode.value,
-                    approval_policy=effective.approval_policy.value,
-                ),
-                deadline=datetime.now(UTC) + timedelta(seconds=90),
-                execution_generation=channel._execution.generation,
-            )
             original_request = client.request
 
             async def with_fixture_feature(method, params, **kwargs):
@@ -121,6 +106,11 @@ async def run_approval_matrix(
                     params = {
                         **params,
                         "model": model,
+                        "developerInstructions": (
+                            "This is a single-tool approval check in a temporary directory. "
+                            "Invoke the requested tool directly, without delegating, planning, "
+                            "inspecting the environment or using additional tools."
+                        ),
                         "config": {
                             **params.get("config", {}),
                             "features.request_permissions_tool": kind == "permissions",
@@ -130,13 +120,32 @@ async def run_approval_matrix(
 
             client.request = with_fixture_feature
             try:
-                result = await actor.dispatch_and_wait_result(
-                    command, ack_timeout_seconds=10, result_timeout_seconds=40
+                # The product endpoint owns the operation and workspace association.
+                created = await browser.post(
+                    f"{host_path}/threads",
+                    json={
+                        "workspace_id": workspace_id,
+                        "execution": {
+                            "sandbox_mode": effective.sandbox_mode.value,
+                            "approval_policy": effective.approval_policy.value,
+                        },
+                    },
+                    headers={"Idempotency-Key": uuid4().hex},
+                    timeout=50,
                 )
+                created.raise_for_status()
+                operation = created.json()["data"]
+                async with asyncio.timeout(40):
+                    while True:
+                        record = journal.read(operation["command_id"])
+                        if record is not None and record.state.value in {"completed", "failed", "unknown"}:
+                            assert record.state.value == "completed" and record.result_summary, record
+                            break
+                        await asyncio.sleep(0.2)
             finally:
                 client.request = original_request
-            assert result.outcome == "completed", result
-            thread_id = journal.read(str(command.command_id)).result_summary.upstream_thread_id
+            thread_id = record.result_summary.upstream_thread_id
+            assert thread_id, operation
             assert channel._execution_root_store.load(thread_id) is not None
             turn_id = None
             try:
@@ -166,6 +175,7 @@ async def run_approval_matrix(
                     while approval is None:
                         response = await browser.get("/codex/approvals")
                         if response.status_code == 401:
+                            browser.headers.pop("Authorization", None)
                             login = await browser.post(
                                 "/auth/browser/token",
                                 json={"username": "admin", "password": "admin"},

@@ -209,6 +209,11 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
                 "thread/start",
                 {
                     **start_parameters,
+                    "developerInstructions": (
+                        "This is a single-tool compatibility check in a temporary directory. "
+                        "Perform only the requested action directly. Do not delegate, plan, "
+                        "inspect the environment or call unrelated tools."
+                    ),
                     "experimentalRawEvents": False,
                     "persistExtendedHistory": True,
                 },
@@ -244,6 +249,7 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
                 "turn/start",
                 {
                     "threadId": thread_id,
+                    "effort": "low",
                     "input": [
                         {
                             "type": "text",

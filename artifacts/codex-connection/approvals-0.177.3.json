@@ -1,0 +1,49 @@
+{
+  "environment": "Windows; real CLI, product actor, TLS/WSS, approval HTTP API; isolated workspace",
+  "scenarios": [
+    {
+      "name": "real file_change accept HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    },
+    {
+      "name": "real file_change decline HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    },
+    {
+      "name": "real file_change cancel HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    },
+    {
+      "name": "real permissions decline HTTP decision, original RPC result and terminal cleanup",
+      "passed": true
+    }
+  ],
+  "acceptance_runner_sha256": "b0222e68794bdc46fe63e6e771954a16cb5d5ae888f437846557d3e62bd9f669",
+  "cli_version": "0.177.3",
+  "implementation_digest": "ac4765c62d0e2d9d8c64d97be7d77314155bc3fb41b2bab11a0558f827b99379",
+  "binary_provenance": {
+    "requested": "codex",
+    "resolved_command": [
+      "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+    ],
+    "artifacts": [
+      {
+        "path": "C:\\Users\\ThinkPad\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        "sha256": "93964f27dbf1e66e88abb933a8dc31e8e8985228ed3a12d001edff8753d082c2"
+      }
+    ]
+  },
+  "scenario_version": "codex-compatibility-2",
+  "uncovered": [
+    "Browser UI",
+    "Public deployed network"
+  ],
+  "schema_digest": "f8e15c92338a239ffa2c4e6b822e7997ce12ddee6a0bb94741d05d51e8cd1fd5",
+  "model": "gpt-6.3-astra",
+  "passed": true,
+  "cleanup": {
+    "process_stopped": true,
+    "isolated_resources_closed": true
+  },
+  "completed_at": "2026-12-12T06:51:26.100092+00:00"
+}

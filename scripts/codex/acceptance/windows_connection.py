@@ -1108,7 +1108,6 @@ async def main():
 
             await run_approval_matrix(
                 channel,
-                actor=runtime.actor_registry.get(device.host_id),
                 journal=journal,
                 origin=origin,
                 certificate=cert,
