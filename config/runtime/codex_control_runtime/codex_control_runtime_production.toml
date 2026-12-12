@@ -1,13 +1,13 @@
 [runtime]
 max_connected_agents = 1
 max_active_turns_per_host = 1
-agent_release_version = "0.1.47"
+agent_release_version = "0.2.0"
 agent_release_available = true
 agent_release_distribution_mode = "internal"
-agent_release_artifact_sha256 = "cc0bb71ab0a49c617458ea9893f9c05c1fec7281c5859615abb029b503cbefda"
-agent_release_download_url = "https://github.com/1nuo123/codex-remote-agent-releases/releases/download/v0.1.47/CodexRemoteAgent.msi"
-agent_release_manifest_url = "https://github.com/1nuo123/codex-remote-agent-releases/releases/download/v0.1.47/internal-release.json"
+agent_release_artifact_sha256 = "55570f1f091a7405fef800e2fe9cca9d34136aa1f46c82f9a29b94efea4429ef"
+agent_release_download_url = "https://github.com/1nuo123/codex-remote-agent-releases/releases/download/v0.2.0/CodexRemoteAgent.msi"
+agent_release_manifest_url = "https://github.com/1nuo123/codex-remote-agent-releases/releases/download/v0.2.0/internal-release.json"
 agent_release_minimum_security_version = "0.1.31"
 agent_release_source_dirty = true
 agent_release_source_repository = "1nuo123/python-web-fastapi"
-agent_release_source_revision = "00aa4d6feb291614238c1cd4b97d8c67b30393e0"
+agent_release_source_revision = "168dcc19c6de5d7780b429d7e145d309c9ad2363"
