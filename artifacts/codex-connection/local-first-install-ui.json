@@ -1,0 +1,12 @@
+{
+  "process_id": 192604,
+  "width": 960,
+  "observed_at": "2026-10-20T05:43:24.2647833Z",
+  "new_device_enrollment_completed": false,
+  "cancellation": "UIAutomation InvokePattern unsupported; only installed launch settings processes terminated before original binding restore",
+  "setup_dialog_observed": true,
+  "height": 600,
+  "title": "选择已安装的 Codex 程序",
+  "session_id": 6,
+  "visible": true
+}

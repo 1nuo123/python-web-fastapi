@@ -4,6 +4,8 @@
 
 本次安装连接与 CLI 兼容改造的仓库提交、CI 镜像、服务器部署及用户选择的手动内部包发布命令，见 [本次发布执行命令](codex_connection_release_commands.md)。服务器部署继续使用既有 `deploy/production.sh`；该命令单不引入第二套部署入口。本文正式签名通道与第 7 节内部通道继续区分。
 
+> 当前 CLI 版本以 `protocol/codex_app_server/release.json` 为准，内部体验包版本以 `codex_control_runtime` 下的双份发布元数据为准。同步后先运行 `powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1`，提交推送后再追加 `-StrictClean -WaitCi`。历史章节的版本号只用于对应发布记录。详见[协议维护](../../../protocol/codex_app_server/README.md)和[生产运维指南](../../生产环境Docker一键部署与长期运维指南.md)。
+
 ## 1. 固定发布边界
 
 - 控制面必须使用一个公网 HTTPS origin；API、WSS Agent 连接、设备验证页和网站入口均从该 origin 固定派生。
@@ -324,7 +326,7 @@ uv run pytest -q test/unit_test/test_codex_agent_internal_release_manifest_unit.
 1. 审核 `releases/<version>` 的三个文件，仅提交该版本目录；不要提交私钥、临时 payload、`dist` 中的其他安装包或历史未确认修改。
 2. 创建 GitHub Release `v<version>`，上传 `CodexRemoteAgent.msi`、`internal-release.json` 和 `SHA256SUMS.json`。发布前保持草稿；公开后通过浏览器或 `Invoke-WebRequest` 从 Release URL 下载 MSI，再次计算 SHA-256。
 3. 使用 `src.cli.sync_codex_agent_internal_release_metadata` 从同一清单同步后端运行时配置，不手填下载 URL、版本或 SHA-256。默认校验公共下载；发布前准备配置可用下方 `--local-installer`，但必须先完成第 2 步再部署配置。内部模式必须为 `internal`，最低安全版本不得高于当前版本。
-4. 先部署后端配置，再部署前端。仅在生产 API 的 `/codex/agent-release/current` 已返回上述精确版本、内部模式和 SHA-256 后，将生产前端的 `NUXT_PUBLIC_CODEX_FEATURE_ENABLED` 设为 `true` 并重新部署。
+4. 先部署后端配置，再部署前端。仅在登录后网站 `/api/codex/agent-release/current` 已返回上述精确版本、内部模式和 SHA-256 后，将生产前端的 `NUXT_PUBLIC_CODEX_FEATURE_ENABLED` 设为 `true` 并重新部署。
 5. 使用无管理员权限的干净 Windows 普通用户账号，从生产下载页确认警告后下载并核验 SHA-256，安装 MSI，完成该用户自己的设备授权。随后验证上线、添加工作区、发送/接收消息、审批、暂停和重启；每个操作均以该用户自己的 Codex 权限运行。
 
 任何一步失败时关闭 `NUXT_PUBLIC_CODEX_FEATURE_ENABLED`，保留旧的已验证版本，不复用或覆盖已发布版本号。内部通道没有自动更新，因此修复版本必须由使用者重新下载、核验并执行 MSI 升级；正式签名/TUF 发布完成后再切换到第 1 至第 5 节的正式通道。

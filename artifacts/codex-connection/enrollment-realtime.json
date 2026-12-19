@@ -1,0 +1,15 @@
+{
+  "started_at": "2026-10-20T04:36:14.456950+00:00",
+  "checks": [
+    "consume response loss reuses same enrollment; different key rejected",
+    "APPROVED is connectable immediately",
+    "existing signed device completes new intent without new host",
+    "missing temporary authorization recovers durable approved same key/host and activation",
+    "local DPAPI attempt with missing create response recovers same durable identity and atomically persists configuration",
+    "recovery cannot revive a revoked key",
+    "1501-event replay and empty replay each close with ready",
+    "real Redis cross-instance live delivery, owner isolation, 1/499/500/501 bounded replay, lost stream gap"
+  ],
+  "passed": true,
+  "completed_at": "2026-10-20T04:36:25.740118+00:00"
+}

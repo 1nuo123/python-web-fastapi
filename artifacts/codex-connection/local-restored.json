@@ -1,0 +1,32 @@
+{
+  "restored_files": [
+    {
+      "matched": true,
+      "file": "agent.toml"
+    },
+    {
+      "matched": true,
+      "file": "execution-roots.json"
+    },
+    {
+      "matched": true,
+      "file": "state.sqlite"
+    },
+    {
+      "matched": true,
+      "file": "timeline.sqlite3"
+    },
+    {
+      "matched": true,
+      "file": "keys\\0eacd11d-770a-432b-88bf-913941ff4c66.dpapi"
+    },
+    {
+      "matched": true,
+      "file": "keys\\4e7f256a-fba6-4725-b186-3059d76adb2e.dpapi"
+    }
+  ],
+  "task_enabled": true,
+  "task_name": "CodexRemoteAgent-S-1-5-21-2856503706-2957457070-790781889-1001",
+  "installed_exe_sha256": "6B05E06BA3F53D8D21EA4B8307689AD4FD190CAECE15B87EC0DF1BA5598AE24F",
+  "restored_at": "2026-10-20T05:46:41.7818907Z"
+}

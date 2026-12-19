@@ -8,7 +8,7 @@
 
 ## 1. 本机准备（PowerShell 7.4 或更新版本）
 
-当前执行环境未找到 GitHub CLI。若你的终端也没有 `gh`，先执行安装，然后重新打开 PowerShell：
+此历史命令单的手工 GitHub Release 步骤使用 `gh`。双仓预检和服务器更新无需安装 `gh`。若需发布安装包，可在安装后重新打开 PowerShell。
 
 ```powershell
 winget install --id GitHub.cli --exact --source winget
@@ -21,8 +21,6 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $BackendRoot = 'E:\python_web_fastapi\work'
 $FrontendRoot = 'E:\python_web_fastapi\typescript-web-nuxt'
-$BackendRepo = '1nuo123/python-web-fastapi'
-$FrontendRepo = '1nuo123/typescript-web-nuxt'
 
 gh auth status
 # 仅在尚未登录时执行：gh auth login --hostname github.com --git-protocol https --web
@@ -98,22 +96,11 @@ Write-Host "Frontend revision: $FrontendSha"
 
 ## 3. 等待这两个提交的 CI 镜像
 
-两个仓库 push main 都会自动触发 `production-image.yml`，无需另建镜像。等待的是本次准确 SHA，不能用另一次绿色运行代替。
+推送后在后端仓库执行统一预检，等待两个精确提交对应的镜像。下文的历史版本与文件清单仅适用于当次发布。
 
 ```powershell
-function Wait-ProductionImage([string]$Repository, [string]$Revision) {
-  $RunId = ''
-  for ($Attempt = 0; $Attempt -lt 30; $Attempt++) {
-    $RunId = gh run list --repo $Repository --workflow production-image.yml `
-      --branch main --commit $Revision --limit 1 --json databaseId --jq '.[0].databaseId'
-    if ($RunId -and $RunId -ne 'null') { break }
-    Start-Sleep -Seconds 2
-  }
-  if (-not $RunId -or $RunId -eq 'null') { throw "未找到 $Repository 的本次镜像构建。" }
-  gh run watch $RunId --repo $Repository --exit-status
-}
-Wait-ProductionImage $BackendRepo $BackendSha
-Wait-ProductionImage $FrontendRepo $FrontendSha
+Set-Location $BackendRoot
+powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1 -StrictClean -WaitCi
 ```
 
 ## 4. 服务器更新与验证
@@ -137,45 +124,7 @@ printf '%s' "$ghcr_token" | docker login ghcr.io --username "$ghcr_user" --passw
 unset ghcr_token
 ```
 
-统一部署入口按后端→前端→网关顺序启动，自动备份 PostgreSQL、运行迁移并使用镜像 Digest。不要再分别手工 `docker compose up`：
-
-```bash
-cd /opt/web/python-web-fastapi || exit 1
-export PRODUCTION_FRONTEND_ROOT=/opt/web/typescript-web-nuxt
-export COMPOSE_PROFILES=task-worker
-unset BACKEND_IMAGE FRONTEND_IMAGE
-
-# 先取得修复后的部署入口；旧入口缺少日志/备份所需的镜像变量初始化。
-# 这一步只更新源码，运行中的容器仍由下面的 update 统一切换。
-git pull --ff-only origin main || exit 1
-bash deploy/production.sh doctor || exit 1
-deploy_log="/tmp/codex-deploy-$(date +%Y%m%d-%H%M%S).log"
-nohup bash -c '
-  set -uo pipefail
-  result=0
-  bash deploy/production.sh update || result=$?
-  if [ "$result" -eq 0 ]; then bash deploy/production.sh status || result=$?; fi
-  if [ "$result" -eq 0 ]; then curl --fail --silent --show-error https://nuotop.xyz/health/ready || result=$?; fi
-  printf "\nDEPLOY_EXIT_CODE=%s\n" "$result"
-  exit "$result"
-' >"$deploy_log" 2>&1 < /dev/null &
-echo "$deploy_log"
-tail -f "$deploy_log"
-```
-
-看到 `DEPLOY_EXIT_CODE=0` 后按 Ctrl+C 退出日志跟随，再执行：
-
-```bash
-bash deploy/production.sh status
-git rev-parse HEAD
-git -C "$PRODUCTION_FRONTEND_ROOT" rev-parse HEAD
-curl --fail --silent --show-error https://nuotop.xyz/health/live
-curl --fail --silent --show-error https://nuotop.xyz/health/ready
-docker inspect fastapi-web-production-app-1 --format '{{.Config.Image}}'
-docker inspect typescript-web-production-frontend-1 --format '{{.Config.Image}}'
-```
-
-核对服务器两个 HEAD 等于第 2 步输出。部署窗口内避免继续推进 main；当前 update 按远端 main 部署，如果 SHA 已变化，需确认新版本对应 CI，不把它当原验收版本。若 SSH 中断，只重新跟随本次打印的日志路径，不再次启动部署。
+执行第 3 节打印的整条更新命令。服务器会检查两仓 SHA、预拉镜像、备份并切换。运行结束后执行 `bash deploy/production.sh status` 并核对 Git 提交与运行镜像。若 SSH 中断，重新登录并在后端仓库执行 `bash deploy/production.sh deploy-log --follow`，先查原任务的 `DEPLOY_EXIT_CODE`。
 
 失败定位沿已有入口：
 
@@ -286,25 +235,14 @@ git diff --cached --stat
 git commit -m 'release(codex): publish internal Agent 0.1.42 download metadata'
 $BackendSha = (git rev-parse HEAD).Trim()
 git push origin main
-Wait-ProductionImage '1nuo123/python-web-fastapi' $BackendSha
+powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1 -StrictClean -WaitCi
 ```
 
-`Wait-ProductionImage` 复用第 3 节定义；新开终端时重新定义。前端没有再次改动，不需重复提交。
+前端没有再次改动时无需重复提交。
 
 ## 7. 第二次服务器更新及收尾
 
-第一次更新让控制面支持新 Agent；第二次把网站下载切到已公开的 0.1.42。服务器 Bash 使用同一入口：
-
-```bash
-cd /opt/web/python-web-fastapi || exit 1
-export PRODUCTION_FRONTEND_ROOT=/opt/web/typescript-web-nuxt
-export COMPOSE_PROFILES=task-worker
-unset BACKEND_IMAGE FRONTEND_IMAGE
-bash deploy/production.sh update && bash deploy/production.sh status
-curl --fail --silent --show-error https://nuotop.xyz/health/ready
-```
-
-SSH 不稳定时复用第 4 节 nohup 方式，只启动一次。登录网站，打开“连接这台电脑”，确认下载版本为 0.1.42、模式为内部体验，地址指向本次 Release。
+按照第 4 节使用本次预检打印的新命令发布元数据。登录网站，打开“连接这台电脑”，确认下载版本为 0.1.42、模式为内部体验，地址指向本次 Release。
 
 本机已经安装同一 0.1.42，无需重复卸装。其他电脑用覆盖安装保留原绑定：
 

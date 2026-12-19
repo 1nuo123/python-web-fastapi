@@ -68,8 +68,10 @@
 			# Caddy is the public boundary; never propagate a client-supplied Forwarded header.
 			header_up -Forwarded
 			health_uri /
-			health_interval 30s
+			health_status 200
+			health_interval 10s
 			health_timeout 5s
+			health_fails 3
 		}
 	}
 }

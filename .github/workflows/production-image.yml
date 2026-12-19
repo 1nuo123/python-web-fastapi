@@ -23,6 +23,35 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Validate secret boundary and production Compose overlays
+        env:
+          BACKEND_IMAGE: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          POSTGRES_DB: fastapi_web_skeleton_validation
+          POSTGRES_USER: validation_user
+          POSTGRES_PASSWORD: validation-postgres-password
+          REDIS_PASSWORD: validation-redis-password
+          JWT_SECRET: validation-jwt-secret-minimum-32-characters
+          AUTH_BOOTSTRAP_ADMIN_PASSWORD: validation-bootstrap-admin-password
+          RABBITMQ_DEFAULT_USER: validation_user
+          RABBITMQ_DEFAULT_PASS: validation-rabbitmq-password
+          EDGE_NETWORK_NAME: fastapi-web-production-edge
+          CADDY_SITE_ADDRESS: nuotop.xyz
+          CADDY_BIND_ADDRESS: "0.0.0.0"
+          CADDY_HTTP_PORT: "80"
+          CADDY_HTTPS_PORT: "443"
+          CADDY_CLOUDFLARE_ORIGIN_HTTPS_PORT: "8443"
+        run: |
+          python3 scripts/security/check_production_secret_boundary.py
+          docker compose -f compose.yml -f compose.production.yml -f compose.caddy.yml config -q
+          docker compose -f compose.yml -f compose.production.yml -f compose.caddy.yml -f compose.production.small.yml config -q
+          cd deploy/caddy
+          docker compose -f compose.yml config -q
+          docker compose -f compose.yml -f compose.cloudflare-origin-port.yml -f compose.small.yml config -q
+
+      - name: Compute build timestamp
+        id: build-meta
+        run: echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -41,7 +70,11 @@ jobs:
           push: true
           tags: |
             ${{ env.IMAGE_NAME }}:${{ github.sha }}
-            ${{ env.IMAGE_NAME }}:main
+            ${{ github.ref == 'refs/heads/main' && format('{0}:main', env.IMAGE_NAME) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.build-meta.outputs.created }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha,scope=backend-production

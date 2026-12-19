@@ -1,0 +1,18 @@
+{
+  "version": "0.1.42",
+  "distribution_mode": "internal",
+  "signed": false,
+  "published": false,
+  "artifacts": {
+    "msi": {
+      "path": "E:\\python_web_fastapi\\work\\dist\\internal-releases\\0.1.42\\CodexRemoteAgent.msi",
+      "bytes": 33259520,
+      "sha256": "1a899d7f8dc801fb41bf57df56224aeba779ac61897150f5d6c2830a4eae3b3d"
+    },
+    "executable": {
+      "path": "E:\\python_web_fastapi\\work\\dist\\installer-payload-internal-0.1.42\\codex-remote-agent.exe",
+      "bytes": 35071114,
+      "sha256": "6b05e06ba3f53d8d21ea4b8307689ad4fd190caece15b87ec0df1ba5598ae24f"
+    }
+  }
+}

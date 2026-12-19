@@ -68,6 +68,7 @@ POSTGRES_PASSWORD=$postgres_password
 REDIS_PASSWORD=$redis_password
 JWT_SECRET=$jwt_secret
 AUTH_BOOTSTRAP_ADMIN_PASSWORD=$auth_bootstrap_admin_password
+RABBITMQ_HOSTNAME=rabbitmq
 RABBITMQ_DEFAULT_USER=fastapi_prod
 RABBITMQ_DEFAULT_PASS=$rabbitmq_password
 RABBITMQ_DEFAULT_VHOST=/
@@ -92,7 +93,6 @@ EOF
 
 cat > "$FRONTEND_ENV_FILE" <<EOF
 EDGE_NETWORK_NAME=fastapi-web-production-edge
-PRODUCTION_RESOURCE_PROFILE=$PRODUCTION_RESOURCE_PROFILE
 NUXT_API_BASE_URL=http://app:8000
 NUXT_PUBLIC_API_BASE_URL=/api
 NUXT_PUBLIC_API_TIMEOUT=10000
@@ -105,6 +105,4 @@ EOF
 chmod 600 "$BACKEND_ENV_FILE" "$INITIAL_ADMIN_ENV_FILE" "$FRONTEND_ENV_FILE"
 
 echo "Production environment files created."
-echo "Initial administrator username: admin"
-echo "Initial administrator password: $initial_admin_password"
-echo "Store the password securely, then remove $INITIAL_ADMIN_ENV_FILE after bootstrap."
+echo "One-time admin credentials: $INITIAL_ADMIN_ENV_FILE"

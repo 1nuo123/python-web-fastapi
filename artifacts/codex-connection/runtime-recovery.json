@@ -1,0 +1,15 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.145.0",
+  "scenarios": [
+    {
+      "name": "idle CLI identity change reselects profile; unknown version retains stable management; known version automatically recovers",
+      "passed": true
+    },
+    {
+      "name": "missing CLI retains authenticated management and automatically recovers same device",
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "completed_at": "2026-10-20T04:46:59.943829+00:00"
+}

@@ -30,7 +30,7 @@
 - 鉴权失败优先看 token、角色 `admin` 和 scope。
 - 生产配置失败通常来自必需环境变量缺失或密钥弱。
 - `Dockerfile` 健康检查调用带 API 前缀的严格 `/health/ready`；进程存活但依赖未就绪时该端点返回 503，`/health/live` 只用于区分进程存活。
-- 生产必须注入 `DATABASE_URL`、`REDIS_URL`、`RABBITMQ_URL` 和 `JWT_SECRET`；普通 `compose.yml` 的 app 未注入 `REDIS_URL`，开发环境仍按配置使用内存缓存。
+- 生产必须注入 `DATABASE_URL`、`REDIS_URL`、`RABBITMQ_URL` 和 `JWT_SECRET`；普通 `compose.yml` 同样注入带 `REDIS_PASSWORD` 的 `REDIS_URL`，开发环境 `app` 是否使用内存缓存由 `cache_runtime` 开发配置决定。
 - RabbitMQ 启动探测失败会记录任务失败并中断运行时资源启动。
 - 文档维护必须以当前代码为准。
 
@@ -80,6 +80,8 @@ flowchart TD
 - 指标路径无输出：`config/runtime/metrics_runtime/metrics_runtime_base.toml` 当前默认 `enabled = false`，只有启用后才挂载 `/metrics`。
 - RabbitMQ 启动探测失败：检查 `RABBITMQ_URL` scheme、主机、vhost 编码和 `startup_probe_timeout_seconds`；失败会进入任务失败记录。
 - 数据库启动失败：`SqlAlchemyEngineFactory.validate` 使用 `SELECT 1`，同时检查连接串、schema search_path、迁移是否能升级到 Alembic `head`。
+- 生产发布或网关异常时，在后端仓库执行 `bash deploy/production.sh status`、`bash deploy/production.sh deploy-log` 和 `bash deploy/production.sh releases`。单独修复 Caddyfile 后可执行 `reload-caddy`，网关重建会中断连接。
+- 数据库兼容时，发布未登记用 `rollback current`，已登记后发现回归用 `rollback`。数据恢复需核对备份元数据，见[生产运维指南](../../生产环境Docker一键部署与长期运维指南.md)。
 
 ## 11. 维护备注
 维护说明变更时同步 README 高频任务和相关专题文档。

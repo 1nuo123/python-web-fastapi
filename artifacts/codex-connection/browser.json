@@ -1,0 +1,9 @@
+{
+  "checks": [
+    "real browser login and enrollment page",
+    "real WebSocket ready",
+    "offline/online reconnect reaches ready"
+  ],
+  "passed": true,
+  "expectedNetworkErrors": 0
+}

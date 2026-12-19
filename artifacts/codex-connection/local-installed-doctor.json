@@ -1,0 +1,10 @@
+{
+  "exit_code": 0,
+  "doctor_state": "pass",
+  "doctor_checked_at": "2026-10-20T05:48:09.623096Z",
+  "doctor_issue_codes": [
+    "device_identity_not_probed"
+  ],
+  "executable_sha256": "6b05e06ba3f53d8d21ea4b8307689ad4fd190caece15b87ec0df1ba5598ae24f",
+  "passed": true
+}

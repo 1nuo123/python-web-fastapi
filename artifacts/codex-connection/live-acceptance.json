@@ -1,0 +1,113 @@
+{
+  "observed_at": "2026-10-20T07:04:50.790Z",
+  "scope": "actual installed Agent and actual nuotop.xyz browser session",
+  "passed": true,
+  "agent_restarted": true,
+  "agent_runtime": {
+    "connection_state": "online",
+    "connection_updated_at": "2026-10-20T06:55:41.684053Z",
+    "connection_reason": null,
+    "process_id": 191152,
+    "doctor_state": "pass",
+    "doctor_checked_at": "2026-10-20T05:48:09.623096Z",
+    "doctor_issue_codes": [
+      "device_identity_not_probed"
+    ],
+    "update_state": "disabled",
+    "update_checked_at": "2026-10-20T06:46:12.100510Z",
+    "update_target_version": null,
+    "update_reason_code": "release_channel_disabled"
+  },
+  "browser_login_completed": true,
+  "first_task_submitted": true,
+  "website_failure": null,
+  "release_files_staged": "E:/python_web_fastapi/codex-remote-agent-releases/releases/0.1.42",
+  "required_next_evidence": "24-hour soak final result and separate diagnosis of observed intermittent public gateway 520/timeouts; connection and first-task functional acceptance passed",
+  "server_evidence": {
+    "source": "user-provided server status and Caddy logs, 2026-10-20 14:29 Asia/Shanghai",
+    "backend_checkout_revision": "591467f93c7590be9065ae711bf22d4923a0a073",
+    "frontend_checkout_revision": "666519b204c3c0c2720f3639e7fd646c89f482df",
+    "backend_image_digest": "sha256:f06ebb86f5250219b5934db4002b4b74bec2f980fb9f9805a7ff94ee573210e1",
+    "frontend_image_digest": "sha256:4b5be2be1572cbb466e266ae6a22e99c85d1263876fb6677fc17f177a0d9eb95",
+    "containers_created": "2 days before observation",
+    "backend_frontend_logs_collected": false,
+    "logs_failure": "Compose interpolation requires BACKEND_IMAGE and FRONTEND_IMAGE; show_logs omitted initialization",
+    "agent_websocket_upgrade": {
+      "observed_utc": "2026-10-20T06:22:09Z",
+      "status": 101,
+      "duration_seconds": 3.266745713
+    },
+    "protocol_close_root_cause_confirmed": false,
+    "cloudflare_520_root_cause_confirmed": false,
+    "deployment_required": true
+  },
+  "previous_attempt": {
+    "agent_runtime": {
+      "process_id": 192796,
+      "connection_state": "blocked",
+      "connection_reason": "protocol_invalid",
+      "connection_updated_at": "2026-10-20T06:27:55.926169Z"
+    },
+    "website_failure": {
+      "path": "/codex/tasks",
+      "http_status": 520,
+      "provider": "Cloudflare",
+      "ray_id": "a4d5f3e74c5a33ad",
+      "observed_utc": "2026-10-20T06:27:00Z"
+    }
+  },
+  "first_task": {
+    "thread_id": "01a15811-8ca4-7e92-87bb-4d6fb018959f",
+    "host_id": "48d1a054-b16d-430e-997e-ac67a24471a5",
+    "workspace_key": "default",
+    "marker": "LIVE_CODEX_ACCEPTANCE_20261020_OK",
+    "ui_submissions": 1,
+    "exact_reply_observed": true,
+    "completed_event_observed": true,
+    "history_reload_passed": true,
+    "duplicate_turn_check": "authoritative complete history contains exactly one completed turn",
+    "cli_version": "0.145.0",
+    "tool_use_requested": false,
+    "turn_id": "01a15811-eacc-7082-b803-e0ec679f304a",
+    "authoritative_turn_count": 1,
+    "thread_status": "idle",
+    "history_status": "complete",
+    "input_enabled_after_reload": true
+  },
+  "recovered_failures": [
+    {
+      "path": "/api/codex/realtime-tickets",
+      "http_status": 520,
+      "provider": "Cloudflare",
+      "phase": "reload after successful task",
+      "subsequent_failures": [
+        {
+          "path": "/api/codex/realtime-tickets",
+          "error": "net::ERR_ABORTED"
+        },
+        {
+          "path": "/api/codex/hosts/48d1a054-b16d-430e-997e-ac67a24471a5/workspaces",
+          "error": "net::ERR_ABORTED"
+        },
+        {
+          "path": "/api/codex/realtime-tickets",
+          "error": "net::ERR_ABORTED"
+        },
+        {
+          "path": "/api/codex/realtime-tickets",
+          "error": "net::ERR_ABORTED"
+        }
+      ]
+    }
+  ],
+  "closure": {
+    "closed_by_user_decision": true,
+    "core_e2e_acceptance_passed": true,
+    "deferred": [
+      "24-hour soak stability gate",
+      "intermittent Cloudflare 520/root-cause diagnosis",
+      "formal signed release/public metadata synchronization"
+    ],
+    "browser_session_closed": true
+  }
+}

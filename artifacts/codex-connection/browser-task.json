@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "checks": [
+    "UI creates thread, submits real task, renders output and terminal event",
+    "reload restores authoritative task history and writable state",
+    "mobile composer fits viewport"
+  ],
+  "thread_id": "01a157ef-4bb3-7033-ae0b-7f72cfcf6e10",
+  "page_errors": []
+}

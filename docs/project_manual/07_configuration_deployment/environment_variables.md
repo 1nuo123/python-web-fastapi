@@ -24,7 +24,7 @@
 ## 4. 核心结论
 - `APP_ENV` 选择 development/test/production。
 - 生产环境禁用 `.env` 读取；容器进程最终必须具备 `DATABASE_URL`、带密码的 `REDIS_URL`、带账号密码的 `RABBITMQ_URL`、不少于 32 字符且非示例值的 `JWT_SECRET`。`compose.production.yml` 通过 `POSTGRES_*`、`REDIS_PASSWORD`、`RABBITMQ_*` 拼装前三个连接串。
-- `compose.yml` 本地暴露 PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 使用 `ports: !reset []` 收紧 PostgreSQL、Redis、RabbitMQ 端口，应用端口仍由 `APP_HOST_PORT` 控制。
+- `compose.yml` 本地暴露 `app`、PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 对 PostgreSQL、Redis、RabbitMQ 与 `app` 均使用 `ports: !reset []` 关闭宿主机端口暴露，仅由 Caddy 暴露公网入口。
 - Dockerfile healthcheck 会根据 `runtime.web.api_prefix` 拼接探活路径；默认检查严格就绪端点 `/health/ready`。
 - 初始管理员生产 CLI 除基础输入外，还必须提供生产显式开关、目标库指纹和一次性 bootstrap secret；secret 校验成功后会从进程环境消费清除。
 
@@ -75,7 +75,7 @@ flowchart TD
 | `REDIS_URL` | Redis 连接串；生产必须包含密码。 | `redis://:password@redis:6379/0` |
 | `RABBITMQ_URL` | RabbitMQ 连接串；生产必须包含专用账号和密码，禁止 `guest/guest`。 | `amqp://user:password@rabbitmq:5672/%2F` |
 | `JWT_SECRET` | JWT 密钥；生产至少 32 字符且不能使用示例/本地片段。 | 至少 32 字符的随机字符串 |
-| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 引导管理员密码覆盖；生产长期运行应为空或不启用 bootstrap admin。 | `<secret-or-empty>` |
+| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 基础 Compose 插值要求非空。生产保持常驻引导关闭，初始化 CLI 使用独立的一次性密码。 | 由初始化脚本生成随机值 |
 | `RUNTIME_WEB_API_PREFIX` | 覆盖 API 前缀。 | `/api` |
 | `INITIAL_ADMIN_USERNAME` | 初始管理员 CLI 用户名。 | `admin` |
 | `INITIAL_ADMIN_PASSWORD` | 初始管理员 CLI 密码；禁止写入日志或文档示例真实值。 | `<secret>` |
@@ -90,14 +90,22 @@ flowchart TD
 
 | 变量名 | 用途 | 备注 |
 | --- | --- | --- |
-| `APP_HOST_PORT` | app 服务宿主机端口。 | 映射到容器 `8000`；生产覆盖不会移除 app 端口。 |
+| `APP_HOST_PORT` | 本地 `app` 服务宿主机端口。 | 映射到容器 `8000`；生产覆盖 `compose.production.yml` 会重置并移除 `app` 宿主机端口。 |
+| `BACKEND_IMAGE` | 生产后端镜像引用（SHA 标签或不可变 `@sha256` Digest）。 | 由 `deploy/production.sh` 自动解析锁定，或回滚时显式覆盖。 |
+| `FRONTEND_IMAGE` | 生产前端镜像。 | 由发布脚本锁定 Digest。 |
+| `PRODUCTION_RESOURCE_PROFILE` | 后端环境文件统一选择 `standard` 或 `small`。 | `small` 同时覆盖后端、前端和网关，七个常驻容器上限合计 1,120 MiB。 |
+| `RABBITMQ_HOSTNAME` | RabbitMQ 持久化节点主机名。 | 新建站点为 `rabbitmq`，升级沿用现有容器主机名。 |
+| `CADDYFILE_SHA256` | 发布脚本根据 Caddyfile 自动导出，用作 Compose 标签。 | 无需手动填写。 |
 | `POSTGRES_DB/USER/PASSWORD` | PostgreSQL 初始化与连接串拼装。 | `POSTGRES_PASSWORD` 不应使用示例值。 |
 | `POSTGRES_HOST_PORT` | 本地 PostgreSQL 宿主机端口。 | 生产覆盖会重置 PostgreSQL `ports`。 |
-| `REDIS_PASSWORD` | 生产 Redis 密码。 | `compose.production.yml` 用它拼装 `REDIS_URL`；本地基础 compose 不启用 Redis 密码。 |
+| `REDIS_PASSWORD` | 本地与生产 Redis 认证密码。 | `compose.yml` 与 `compose.production.yml` 均要求 `REDIS_PASSWORD` 并拼装带密码 `REDIS_URL`。 |
 | `REDIS_HOST_PORT` | 本地 Redis 宿主机端口。 | 生产覆盖会重置 Redis `ports`。 |
 | `RABBITMQ_DEFAULT_USER/PASS/VHOST` | RabbitMQ 初始化账号和 vhost。 | 生产必须提供专用账号密码。 |
 | `RABBITMQ_VHOST_ENCODED` | Compose 拼接 `RABBITMQ_URL` 使用的 URL 编码 vhost。 | 默认 `%2F`。 |
 | `RABBITMQ_AMQP_HOST_PORT/MANAGEMENT_HOST_PORT` | 本地 RabbitMQ AMQP 与管理台端口。 | 生产覆盖会重置 RabbitMQ `ports`。 |
+| `EDGE_NETWORK_NAME` | 内部反向代理隔离网络名。 | 生产固定为 `fastapi-web-production-edge`（`172.30.0.0/24`）。 |
+| `CADDY_SITE_ADDRESS` | Caddy 公网站点域名或地址。 | 例如 `nuotop.xyz`，用于自动签发 HTTPS 与就绪探活。 |
+| `CADDY_CLOUDFLARE_ORIGIN_HTTPS_PORT` | 可选 Cloudflare Origin Rule 专用回源端口。 | 留空或设为 `8443`（自动叠加 `compose.cloudflare-origin-port.yml`）。 |
 
 ## 12. 相关文档
 - [项目文档总览](../README.md)

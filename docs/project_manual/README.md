@@ -38,7 +38,7 @@
 1. 新接手项目先读 [项目概览](00_project_overview/project_summary.md)、[快速启动](00_project_overview/quick_start.md)、[仓库地图](00_project_overview/repository_map.md)。
 2. 理解主链路读 [架构总览](01_architecture/architecture_overview.md)、[请求生命周期](01_architecture/request_lifecycle.md)、[FastAPI 应用装配](02_backend/fastapi_app_assembly.md)。
 3. 写业务接口读 [API 模块注册](02_backend/api_module_registration.md)、[路由契约模式](02_backend/route_contract_pattern.md)、[新增接口指南](09_development_guide/adding_new_api.md)。
-4. 运维部署读 [配置文件](07_configuration_deployment/configuration_files.md)、[环境变量](07_configuration_deployment/environment_variables.md)、[Docker 部署](07_configuration_deployment/docker_deployment.md)。
+4. 运维部署读 [生产环境 Docker 一键部署与长期运维指南](../生产环境Docker一键部署与长期运维指南.md)、[配置文件](07_configuration_deployment/configuration_files.md)、[环境变量](07_configuration_deployment/environment_variables.md)、[Docker 部署](07_configuration_deployment/docker_deployment.md)。
 5. 排查问题读 [故障排查](10_maintenance/troubleshooting.md)、[常见失败模式](10_maintenance/common_failure_modes.md)。
 
 ## 6. 文档地图
@@ -65,7 +65,7 @@
 - 新人开发者：[项目概览](00_project_overview/project_summary.md)、[快速启动](00_project_overview/quick_start.md)、[术语表](00_project_overview/glossary.md)。
 - 后端开发者：[分层架构](01_architecture/layered_architecture.md)、[应用用例](03_application_domain/application_usecases.md)、[新增接口](09_development_guide/adding_new_api.md)。
 - 测试维护者：[测试策略](08_testing/testing_strategy.md)、[测试目录地图](08_testing/test_directory_map.md)、[如何新增测试](08_testing/how_to_add_tests.md)。
-- 运维部署人员：[配置文件](07_configuration_deployment/configuration_files.md)、[Docker 部署](07_configuration_deployment/docker_deployment.md)、[运维检查清单](07_configuration_deployment/operations_checklist.md)。
+- 运维部署人员：[生产环境 Docker 一键部署与长期运维指南](../生产环境Docker一键部署与长期运维指南.md)、[配置文件](07_configuration_deployment/configuration_files.md)、[Docker 部署](07_configuration_deployment/docker_deployment.md)、[运维检查清单](07_configuration_deployment/operations_checklist.md)。
 - 安全审查人员：[鉴权与授权](04_infrastructure/authentication_and_authorization.md)、[安全防护](04_infrastructure/security_protection.md)、[安全维护](10_maintenance/security_maintenance.md)。
 
 ## 8. 高频任务入口
@@ -78,13 +78,12 @@
 - 如何排查启动失败：[故障排查](10_maintenance/troubleshooting.md)、[常见失败模式](10_maintenance/common_failure_modes.md)。
 
 ## 9. 关联已有文档
-- [技术选型](../技术选型.md)
-- [编码规范](../standard/编码规范.md)
-- [测试规范](../standard/测试规范.md)
-- [命名规范](../standard/命名规范.md)
+- [生产环境 Docker 一键部署与长期运维指南](../生产环境Docker一键部署与长期运维指南.md)
+- [Docker 更新速查表](../docker更新.md)
 - [Docker 启动运行指南](../Docker启动运行指南.md)
-- [security_protection_runtime 说明](../security_protection_runtime说明.md)
-- [observability Grafana Prometheus 接入说明](../observability_grafana_prometheus接入说明.md)
+- [技术选型](../design_docs/技术选型.md)
+- [安全防护运行时](04_infrastructure/security_protection.md)
+- [可观测性与指标告警](04_infrastructure/observability.md)
 - [2026-07-13 生产级代码审查回归报告](../2026_7_13_生产级代码审查回归报告.md)
 - [2026-07-13 真实失败根因回归记录](../2026_7_13_真实失败根因回归记录.md)
 

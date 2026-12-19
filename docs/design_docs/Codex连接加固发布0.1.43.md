@@ -6,7 +6,7 @@
 
 发布目录：`E:/python_web_fastapi/codex-remote-agent-releases/releases/0.1.43`。
 
-该目录包含 MSI、internal-release.json、SHA256SUMS.json、build-evidence.json、source-files.sha256.json 和唯一操作说明 `发布操作.md`。Git 提交、GitHub 网页手动发布、等待前后端 CI、服务器更新及回滚依据都由这份说明管理，不在多份文档复制整套命令。
+正式发布保持原有三个文件：MSI、internal-release.json、SHA256SUMS.json。目录中的 build-evidence.json、source-files.sha256.json 为本地辅助核查记录，不要求提交或上传为 Release 附件；`发布操作.md` 是本地操作说明。Git 提交、GitHub 网页手动发布、等待前后端 CI、服务器更新及回滚依据都由这份说明管理，不在多份文档复制整套命令。
 
 MSI SHA256：`72aacf1a08564c8dd7d518e9c7088287f8023233cb5beb068ff533877c2a5cdd`。
 

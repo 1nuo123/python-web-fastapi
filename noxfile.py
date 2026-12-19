@@ -64,6 +64,7 @@ OFFLINE_RUN_ID = "phase3-final-offline"
 REGRESSION_RUN_ID = "phase3-final-regression"
 PYTEST_WARNING_SUMMARY_PATTERN: Final = re.compile(r"(\d+) warnings?")
 COMPOSE_VALIDATION_ENV: Final = {
+    "BACKEND_IMAGE": "ghcr.io/1nuo123/python-web-fastapi:0000000000000000000000000000000000000000",
     "POSTGRES_DB": "fastapi_web_skeleton_validation",
     "POSTGRES_USER": "validation_user",
     "POSTGRES_PASSWORD": "validation-postgres-password",

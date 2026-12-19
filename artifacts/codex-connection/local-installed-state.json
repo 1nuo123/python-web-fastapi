@@ -1,0 +1,40 @@
+{
+  "runtime": {
+    "connection_state": "blocked",
+    "connection_updated_at": "2026-10-20T05:51:04.728387Z",
+    "connection_reason": "protocol_invalid",
+    "process_id": 142668,
+    "doctor_state": "pass",
+    "doctor_checked_at": "2026-10-20T05:48:09.623096Z",
+    "doctor_issue_codes": [
+      "device_identity_not_probed"
+    ],
+    "update_state": "disabled",
+    "update_checked_at": "2026-10-20T05:47:10.69125Z",
+    "update_target_version": null,
+    "update_reason_code": "release_channel_disabled",
+    "_process_created_at": 1792475222.2806191
+  },
+  "observed_at": "2026-10-20T05:51:18.0782027Z",
+  "tasks": [
+    {
+      "name": "CodexRemoteAgent-S-1-5-21-2856503706-2957457070-790781889-1001",
+      "state": "Running",
+      "execute": "C:\\Users\\ThinkPad\\AppData\\Local\\CodexRemoteAgent\\codex-remote-agent.exe",
+      "arguments": "--config \"C:\\Users\\ThinkPad\\AppData\\Local\\CodexRemoteAgent\\agent.toml\" --bootstrap \"C:\\Users\\ThinkPad\\AppData\\Local\\CodexRemoteAgent\\agent-bootstrap.toml\" launch run",
+      "run_level": "Limited"
+    }
+  ],
+  "uri_command": "\"C:\\Users\\ThinkPad\\AppData\\Local\\CodexRemoteAgent\\codex-remote-agent.exe\" --config \"C:\\Users\\ThinkPad\\AppData\\Local\\CodexRemoteAgent\\agent.toml\" --bootstrap \"C:\\Users\\ThinkPad\\AppData\\Local\\CodexRemoteAgent\\agent-bootstrap.toml\" launch uri \"%1\"",
+  "products": [
+    {
+      "DisplayName": "Codex Remote Agent",
+      "DisplayVersion": "0.1.42",
+      "PSChildName": "{1D34B395-43D8-51F7-A94C-E8B7A67D5224}"
+    }
+  ],
+  "shortcuts": [
+    "C:\\Users\\ThinkPad\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Codex Remote Agent\\卸载 Codex Remote Agent.lnk",
+    "C:\\Users\\ThinkPad\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Codex Remote Agent\\Codex Remote Agent 设置.lnk"
+  ]
+}

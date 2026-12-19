@@ -1,0 +1,30 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.145.0",
+  "scenarios": [],
+  "status": "stopped",
+  "passed": false,
+  "started_at": "2026-10-20T05:30:03.333946+00:00",
+  "requested_seconds": 86400,
+  "implementation_digest": "ba5372ab42db1cec5cfbd26f19d42fa4a27b84a50a796fb0169231072d91997a",
+  "cli_version": "0.163.0",
+  "pid": 190800,
+  "scope": "isolated local TLS/WSS control plane and real CLI; read-only commands; not production availability",
+  "soak": {
+    "elapsed_seconds": 6021.422000000253,
+    "sampled_seconds": 5623.944000001065,
+    "unavailable_seconds_excluding_injections": 0.0,
+    "injected_recovery_seconds": 12.79700000025332,
+    "commands": 94,
+    "command_failures": 0,
+    "reconnections": 10,
+    "recovery_p95_seconds": 1.4690000000409782,
+    "recovery_p99_seconds": 1.4690000000409782,
+    "sampled_availability_excluding_injections": 1.0,
+    "total_observed_interruption_seconds": 12.79700000025332,
+    "observation_gaps": [],
+    "peak_process_tree_rss_bytes": 290013184
+  },
+  "stopped_at": "2026-10-20T07:12:22.739324+00:00",
+  "stop_reason": "User elected to close the current goal and defer long-duration stability acceptance; partial run is not a 24-hour pass.",
+  "process_cleanup_verified": true
+}

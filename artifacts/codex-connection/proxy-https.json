@@ -1,0 +1,12 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.145.0",
+  "scenarios": [
+    {
+      "name": "https CONNECT proxy: real HTTP and WSS, custom CA, tunnel interruption and fresh-ticket recovery",
+      "passed": true,
+      "tunnels": 4
+    }
+  ],
+  "passed": true,
+  "completed_at": "2026-10-20T05:24:25.315146+00:00"
+}

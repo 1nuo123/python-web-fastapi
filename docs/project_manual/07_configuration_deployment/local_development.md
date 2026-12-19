@@ -24,7 +24,7 @@
 ## 4. 核心结论
 - `APP_ENV` 选择 development/test/production。
 - 生产环境禁用 `.env` 读取；容器进程最终必须具备 `DATABASE_URL`、带密码的 `REDIS_URL`、带账号密码的 `RABBITMQ_URL`、不少于 32 字符且非示例值的 `JWT_SECRET`。`compose.production.yml` 通过 `POSTGRES_*`、`REDIS_PASSWORD`、`RABBITMQ_*` 拼装前三个连接串。
-- `compose.yml` 本地暴露 PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 使用 `ports: !reset []` 收紧 PostgreSQL、Redis、RabbitMQ 端口，应用端口仍由 `APP_HOST_PORT` 控制。
+- `compose.yml` 本地暴露 `app`、PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 对 PostgreSQL、Redis、RabbitMQ 与 `app` 全部使用 `ports: !reset []` 关闭宿主机端口暴露，仅由 Caddy 暴露公网入口。
 - Dockerfile healthcheck 会根据 `runtime.web.api_prefix` 拼接探活路径；默认检查严格就绪端点 `/health/ready`。
 - 本地回归优先执行 `.\.venv\Scripts\python.exe -m pytest -q`；涉及 Redis/RabbitMQ/PostgreSQL 的集成测试先确保 `compose.yml` 依赖可用。
 - 如果宿主机 `127.0.0.1:5672` 不可绑定，可临时设置 `RABBITMQ_AMQP_HOST_PORT=55672`、`RABBITMQ_MANAGEMENT_HOST_PORT=15673` 并同步设置 `RABBITMQ_TEST_URL=amqp://fastapi_dev:local-dev-rabbitmq-password@127.0.0.1:55672/` 后重启本地 compose。

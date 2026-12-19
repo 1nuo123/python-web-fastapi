@@ -87,7 +87,8 @@ flowchart TD
 - 待确认：实际生产日志聚合、告警规则和 Grafana dashboard 由部署环境决定。
 - 请求被 429：先区分 `security.ip_blocked` 与 `security.rate_limited`，再检查缓存可用性、封禁表和限流窗口。
 - 请求返回 503 且错误码为缓存不可用：检查 Redis 健康和连接配置；生产 fail-closed 会拒绝请求，依赖恢复后无需重启应用即可恢复。
-- `X-Forwarded-For` 未生效：当前解析器只在直连远端属于可信代理 CIDR 时读取转发头；production 的 `trusted_proxy_cidr_blocks` 默认为空，必须显式配置真实边界代理，并由边界代理 strip/overwrite 转发头。
+- `X-Forwarded-For` 未生效：当前解析器只在直连远端属于可信代理 CIDR 时读取转发头；`security_runtime_production.toml` 的 `trusted_proxy_cidr_blocks` 固定为 `["172.30.0.0/24"]`（对应内部隔离边界网络 `fastapi-web-production-edge`），并由 Caddy 边界代理显式剥离客户端伪造的 `Forwarded` 头。
+- 首次初始化只在后端 `.env.initial-admin.local` 保存生成的管理员凭据。确认登录并妥善保存后删除该文件。`doctor` 和 `status` 会提示残留文件，重试 `bootstrap` 不会重置已有管理员的密码。
 - Token-IP 校验异常：首次请求会创建绑定，后续客户端 IP 变化会导致不匹配。
 - 出站 HTTP 被拒绝：查看拒绝 reason code，如 `ssrf.invalid_scheme`、`ssrf.blocked_host`、`ssrf.host_not_allowed` 或 `ssrf.invalid_port`。
 - `task-worker` 因弱密钥无法启动：这是 production fail-closed；应通过部署系统注入正式密钥，不得改低 `SettingsSecurityValidator` 约束。

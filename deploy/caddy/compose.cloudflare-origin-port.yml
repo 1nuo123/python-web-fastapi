@@ -1,4 +1,4 @@
 services:
   caddy:
     ports:
-      - '${CADDY_CLOUDFLARE_ORIGIN_HTTPS_PORT}:443'
+      - '${CADDY_BIND_ADDRESS:-127.0.0.1}:${CADDY_CLOUDFLARE_ORIGIN_HTTPS_PORT:?Cloudflare origin port is required}:443'

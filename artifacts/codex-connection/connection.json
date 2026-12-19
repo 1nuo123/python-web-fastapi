@@ -1,0 +1,70 @@
+{
+  "environment": "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; real Codex 0.145.0",
+  "scenarios": [
+    {
+      "name": "520/522 challenge-ticket-upgrade recovery",
+      "passed": true,
+      "faults": [
+        {
+          "path": "/internal/codex-agents/device-challenges",
+          "status": 520
+        },
+        {
+          "path": "/internal/codex-agents/connection-tickets",
+          "status": 522
+        },
+        {
+          "path": "/internal/codex-agents/connect",
+          "status": 520
+        },
+        {
+          "path": "/internal/codex-agents/connect",
+          "status": 401,
+          "reason": "ticket_expired"
+        }
+      ],
+      "pid": 174788,
+      "instance": "b34b32e8-91cf-4615-9cae-509b1486f7c3"
+    },
+    {
+      "name": "consumed connection ticket renews without re-enrollment",
+      "passed": true
+    },
+    {
+      "name": "slow real RPC keeps lease live; duplicate command replays journal",
+      "passed": true,
+      "upstream_calls": 1
+    },
+    {
+      "name": "inflight result survives disconnect and original ID never reruns RPC",
+      "passed": true,
+      "upstream_calls": 1
+    },
+    {
+      "name": "negotiated short disconnect retains process",
+      "passed": true,
+      "pid": 174788,
+      "epoch_before": 2,
+      "epoch_after": 3
+    },
+    {
+      "name": "lease expiry confirms process tree stopped",
+      "passed": true
+    },
+    {
+      "name": "long outage recovers without enrollment",
+      "passed": true
+    },
+    {
+      "name": "unnegotiated reconnect stops old execution",
+      "passed": true
+    },
+    {
+      "name": "revocation confirms stop then blocks without deleting key",
+      "passed": true
+    }
+  ],
+  "ticket_reuse": 0,
+  "passed": true,
+  "completed_at": "2026-10-20T04:27:26.044118+00:00"
+}

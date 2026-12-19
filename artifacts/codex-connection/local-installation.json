@@ -1,0 +1,16 @@
+{
+  "old_version": "0.1.38",
+  "installed_version": "0.1.42",
+  "setup_dialog_observed": true,
+  "scope": "local uninstall, clean binary installation, first setup dialog, original state restore and local doctor; remote connection not accepted",
+  "only_runtime_task": true,
+  "passed": true,
+  "limited_task": true,
+  "only_registered_product": true,
+  "remote_connection_accepted": false,
+  "backup_directory": "C:/Users/ThinkPad/AppData/Local/CodexRemoteAgent-ReinstallBackup-20261020",
+  "remote_observation": "Remote hello eventually rejected with WebSocket close_code=1002; runtime blocked/protocol_invalid. Consistent with deployment incompatibility; server logs required to identify exact validation failure. After server deployment use existing Settings Restart action.",
+  "completed_at": "2026-10-20T05:49:12.5562881Z",
+  "original_state_restored": true,
+  "registered_uri_scheme": "codexremote"
+}

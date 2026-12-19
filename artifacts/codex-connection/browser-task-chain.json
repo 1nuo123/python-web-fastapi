@@ -1,0 +1,23 @@
+{
+  "environment": "Production Nuxt browser, isolated control plane, real Agent/CLI; not MSI enrollment",
+  "scenarios": [
+    {
+      "name": "browser creates thread and sends one real turn, terminal output and refreshed history agree",
+      "passed": true
+    }
+  ],
+  "cli_version": "0.163.0",
+  "implementation_digest": "ba5372ab42db1cec5cfbd26f19d42fa4a27b84a50a796fb0169231072d91997a",
+  "browser": {
+    "passed": true,
+    "checks": [
+      "UI creates thread, submits real task, renders output and terminal event",
+      "reload restores authoritative task history and writable state",
+      "mobile composer fits viewport"
+    ],
+    "thread_id": "01a157ef-4bb3-7033-ae0b-7f72cfcf6e10",
+    "page_errors": []
+  },
+  "passed": true,
+  "completed_at": "2026-10-20T06:11:18.428192+00:00"
+}

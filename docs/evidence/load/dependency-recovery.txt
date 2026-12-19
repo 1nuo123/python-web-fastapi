@@ -1,2 +1,0 @@
-﻿status_code=200
-recovery_seconds=1.742

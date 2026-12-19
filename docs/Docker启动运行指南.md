@@ -108,24 +108,24 @@ docker compose up -d --build
 - `POSTGRES_HOST_PORT`：宿主机 PostgreSQL 端口，默认 `55432`
 - `POSTGRES_DB`：开发数据库名，默认 `fastapi_web_skeleton_dev`
 - `POSTGRES_PASSWORD`：本地开发 PostgreSQL 密码，默认样例为 `local-dev-postgres-password`
+- `REDIS_HOST_PORT` / `REDIS_PASSWORD`：宿主机 Redis 端口与认证密码，默认样例为 `56379` / `local-dev-redis-password`
 - `JWT_SECRET`：JWT 密钥
 - `AUTH_BOOTSTRAP_ADMIN_PASSWORD`：开发环境引导管理员密码
 - `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS`：本地 RabbitMQ 用户和密码，默认样例为 `fastapi_dev` / `local-dev-rabbitmq-password`
 
-`config/.env.example` 已废弃，不再作为 dotenv 入口。开发与 Docker 环境只复制仓库根目录 `.env.docker.example`，生产环境只使用仓库根目录 `.env.production.example` 或外部注入的等效环境变量。
+本地联调使用仓库根目录的 `.env.docker.example` 或对应开发环境模板。生产环境由 `deploy/production.sh bootstrap` 生成两仓各自的 `.env.production.local`，`.env.production.example` 用于核对字段。
 
 测试数据库默认由 `test/conftest.py` 从开发库名推导为 `<POSTGRES_DB>_test`，当前样例为 `fastapi_web_skeleton_dev_test`。本地测试默认连接 `127.0.0.1:55432`，密码与 `.env.docker.example` 保持一致。
 
-## 8. 生产方式启动
+## 8. 生产方式启动与正式生产发布
+
+- **正式生产服务器发布（唯一标准入口）**：生产主机不执行本地 `--build`，统一由 GitHub Actions 构建不可变镜像并通过 `bash deploy/production.sh update`（以及 `rollback` / `restore` / `prune` / `status`）运维，完整流程见 [生产环境 Docker 一键部署与长期运维指南](生产环境Docker一键部署与长期运维指南.md) 与速查表 [docker更新.md](docker更新.md)。
+- **本机生产编排与发布预检**：`compose.production.yml` 要求显式传入 `BACKEND_IMAGE`，并会清空 PostgreSQL、Redis、RabbitMQ 与 `app` 的宿主机端口暴露（仅由 Caddy 暴露公网入口），OpenAPI/Swagger 默认关闭。发布前在本机执行：
 
 ```powershell
 cd E:\python_web_fastapi\work
-Copy-Item .env.production.example .env.production
-# 编辑 .env.production，替换所有 replace_with_* 示例值
-docker compose --env-file .env.production -f compose.yml -f compose.production.yml up -d --build
+powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1
 ```
-
-生产组合会关闭 PostgreSQL、Redis、RabbitMQ 的宿主机端口暴露，只保留应用端口；OpenAPI/Swagger 默认关闭。
 
 生产环境必须使用真实强密钥和专用账号，不能使用示例密码、弱 `JWT_SECRET` 或 RabbitMQ `guest/guest`。
 
@@ -196,7 +196,7 @@ docker inspect fastapi-web-skeleton-app-1 --format '{{json .Config.Cmd}} {{json 
 
 SSE 路由必须关闭代理缓冲、缓存和响应转换，代理读超时必须大于 SSE 心跳间隔及允许的最长空闲时间。
 应用已经返回 `Cache-Control: no-cache, no-transform` 和 `X-Accel-Buffering: no`，代理仍需显式遵守。
-Nginx 可按实际流路径配置：
+当前生产入口为 Caddy。以下 Nginx 片段仅供已有 Nginx 部署对照流式请求参数。
 
 ```nginx
 location /admin/tasks/executions/watch/stream {
@@ -246,28 +246,13 @@ native EventSource 使用 GET 单次票据。禁止把长期 JWT 写入 SSE 或 
 
 ## 15. 2026-08-15 生产更新与回滚记录
 
+> 第 15、16 节是当时的本机运行记录。当前服务器更新和回滚请使用[生产运维指南](生产环境Docker一键部署与长期运维指南.md)。
+
 ### 15.1 保留数据卷更新
 
-本机生产后端使用项目名 `fastapi-web-production`、环境文件 `.env.production.local`，Compose 文件为
-`compose.yml`、`compose.caddy.yml` 和 `compose.production.yml`。更新时保留现有命名卷，禁止执行
-`docker compose down -v`：
+当时分别使用 `fastapi-web-production`、`typescript-web-production` 和 `fastapi-web-production-caddy` 三个 Compose 项目，更新时保留了现有命名卷。
 
-```powershell
-docker compose `
-  --project-name fastapi-web-production `
-  --env-file .env.production.local `
-  -f compose.yml `
-  -f compose.caddy.yml `
-  -f compose.production.yml `
-  up -d --build
-```
-
-Nuxt 生产前端使用独立项目 `typescript-web-production`，在
-`E:\python_web_fastapi\typescript-web-nuxt` 使用相同文件组合与该目录的 `.env.production.local`
-执行 `up -d --build`。Caddy 使用
-`E:\python_web_fastapi\work\deploy\caddy\compose.yml`，项目名为 `fastapi-web-production-caddy`。
-
-### 15.2 当前健康状态
+### 15.2 当时的健康状态
 
 2026-08-15 更新后，以下生产容器均为 `healthy`：
 
@@ -297,9 +282,7 @@ SHA-256：
 8ed90505c3c2fb1d8ba9bee664b665c557f04cbf01dae19fc491e239c4d668bf
 ```
 
-应用回滚时先切回已验证的源码 revision 或镜像，再使用相同项目名、环境文件和 Compose 文件组合执行
-`up -d --build`，不得删除命名卷。只有数据库迁移不向后兼容且应用回滚无法读取现有结构时，才停止应用写入，
-校验上述 dump 摘要后恢复到独立数据库并切换连接；禁止直接覆盖仍在提供服务的生产数据库。
+以上摘要只对应当时的本机备份。当前恢复应核对目标 dump 自己的 `.sha256` 和 `.metadata`。
 
 ### 15.4 本轮门禁
 
@@ -313,23 +296,12 @@ SHA-256：
 
 ### 16.1 受影响服务更新
 
-后端只重建并更新 `app` 与 `task-worker`。前端更新必须同时加载 `compose.caddy.yml`，否则重建后的
-`frontend` 不会加入共享 edge 网络，Caddy 将无法解析 `frontend:3000`：
-
-```powershell
-docker compose `
-  --project-name typescript-web-production `
-  --env-file E:\python_web_fastapi\work\.env.production.local `
-  -f compose.yml `
-  -f compose.production.yml `
-  -f compose.caddy.yml `
-  up -d --no-deps frontend
-```
+当时重建了后端 `app` 与 `task-worker`，前端通过 `compose.caddy.yml` 加入共享 edge 网络，供 Caddy 解析 `frontend:3000`。
 
 本轮未执行 `down -v`。PostgreSQL、Redis、RabbitMQ 与 Caddy 容器和命名卷保持原实例，仅应用服务、
 worker 和前端容器重建。
 
-### 16.2 当前门禁
+### 16.2 当时的门禁
 
 - migration head：`202609291900`，当前 Alembic 版本包含 Outbox 投递重试、未知结果与永久失败状态；
 - 后端 Codex 集成与接口：`37 passed`；后端全量：`1327 passed, 241 warnings`；

@@ -20,15 +20,18 @@
 | `Dockerfile` | 镜像入口。 |
 | `compose.yml` | 本地编排。 |
 | `compose.production.yml` | 生产覆盖。 |
+| `compose.production.small.yml` | 2 GiB 主机小规格资源上限覆盖。 |
+| `deploy/production.sh` | 生产统一部署、回滚、备份、恢复、网关配置更新与空间清理脚本。 |
+| `deploy/local-release-check.ps1` | 本机双仓发布预检与 CI 镜像等待脚本。 |
 
 ## 4. 核心结论
 - `APP_ENV` 选择 development/test/production。
 - 生产环境禁用 `.env` 读取；容器进程最终必须具备 `DATABASE_URL`、带密码的 `REDIS_URL`、带账号密码的 `RABBITMQ_URL`、不少于 32 字符且非示例值的 `JWT_SECRET`。`compose.production.yml` 通过 `POSTGRES_*`、`REDIS_PASSWORD`、`RABBITMQ_*` 拼装前三个连接串。
-- `compose.yml` 本地暴露 PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 使用 `ports: !reset []` 收紧 PostgreSQL、Redis、RabbitMQ 端口，应用端口仍由 `APP_HOST_PORT` 控制。
+- `compose.yml` 本地暴露 `app`、PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 对 PostgreSQL、Redis、RabbitMQ 与 `app` 均执行 `ports: !reset []` 关闭宿主机端口暴露，仅由 Caddy 暴露公网入口。
 - Dockerfile healthcheck 会根据 `runtime.web.api_prefix` 拼接探活路径；默认检查严格就绪端点 `/health/ready`。
 - `app` 必须保持 `User=app`、只读根文件系统、`cap_drop=ALL`、`no-new-privileges`、`PidsLimit=256`、1 GiB/2 CPU 上限和 `/tmp` 临时写边界。
 - RabbitMQ 健康检查必须使用 `check_port_connectivity`；镜像必须包含 `funboost_config.py`、`nb_log_config.py`，生产日志入口必须指向 `/tmp/logs`。
-- 生产任务拓扑已显式拆分：`app` 负责 Funboost producer-only 发布，`task-worker` profile 负责消费；两者使用相同 RabbitMQ 可靠拓扑和任务注册。
+- 生产任务拓扑已显式拆分：`app` 负责 Funboost producer-only 发布，常驻 `task-worker` 负责消费；两者使用相同 RabbitMQ 可靠拓扑和任务注册。
 
 ## 5. 结构说明
 配置加载先由 `APP_ENV` 选择 environment 层级并合并 TOML，再应用非 production dotenv 和进程环境变量覆盖；部署入口通过 Compose 注入服务地址和密钥。
@@ -65,10 +68,12 @@ flowchart TD
 ## 10. 常见问题
 - 如果 production 启动失败，多数情况是必需环境变量缺失或密钥弱。
 - 如果 Redis 运行期不可用，限流链路应返回统一 503 而不是 500；恢复 Redis 后 `/health/ready` 应重新返回 200。
-- 上线前检查 `docker compose -f compose.yml -f compose.production.yml config` 输出中 PostgreSQL、Redis、RabbitMQ 没有宿主机 `ports`，并确认 `app`、`migration` 容器环境含有生产连接串而不是示例占位值。
+- 推送后在本机执行 `powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1 -StrictClean -WaitCi`。两个工作区须干净，预检核对 GitHub 主分支、密钥边界、Agent 发布字段、六组 Compose 配置和两个精确提交的构建。
+- 在服务器执行预检打印的 `update` 命令，再执行 `bash deploy/production.sh status`。核对实际运行的镜像和 `releases` 台账。
+- 切换失败且台账未前移时使用 `rollback current`。上线成功后发现回归时用 `rollback`。两者均要求数据库兼容。涉及数据库恢复或清理时，按照[生产运维指南](../../生产环境Docker一键部署与长期运维指南.md)操作。
 - 本地 RabbitMQ 端口被占用或被系统策略拒绝时，先改用 `RABBITMQ_AMQP_HOST_PORT=55672` 与 `RABBITMQ_MANAGEMENT_HOST_PORT=15673` 重启 compose，再用同步后的 `RABBITMQ_TEST_URL` 执行 RabbitMQ 集成测试。
 - 如果生产启动报 “producer-only”，检查 `config/runtime/task_runtime/task_runtime_production.toml`、`config/modules/task_module/task_module_production.toml` 与部署注入的任务后端覆盖策略，确认默认任务类型在当前后端存在启用声明。
-- 上线任务消费前使用 `--profile task-worker` 解析并启动叠加配置，确认 worker 健康；如果本地 `.env` 使用弱密钥导致 production fail closed，应注入正式密钥，不得降低安全校验。
+- 生产环境 `compose.production.yml` 已通过 `profiles: !reset []` 使 `task-worker` 默认常驻启动；如果本地 `.env` 使用弱密钥导致 production fail closed，应注入正式密钥，不得降低安全校验。
 
 ## 11. 维护备注
 配置/部署变更时同步检查 Docker 指南、环境变量文档和故障排查。
@@ -82,7 +87,7 @@ flowchart TD
 | `REDIS_URL` | Redis 连接串；生产必须包含密码。 | `redis://:password@redis:6379/0` |
 | `RABBITMQ_URL` | RabbitMQ 连接串；生产必须包含专用账号和密码，禁止 `guest/guest`。 | `amqp://user:password@rabbitmq:5672/%2F` |
 | `JWT_SECRET` | JWT 密钥；生产至少 32 字符且不能使用示例/本地片段。 | 至少 32 字符的随机字符串 |
-| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 引导管理员密码覆盖；生产长期运行应为空或不启用 bootstrap admin。 | `<secret-or-empty>` |
+| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 基础 Compose 插值要求非空。生产保持常驻引导关闭，初始化 CLI 使用独立的一次性密码。 | 由初始化脚本生成随机值 |
 | `RUNTIME_WEB_API_PREFIX` | 覆盖 API 前缀。 | `/api` |
 | `INITIAL_ADMIN_USERNAME` | 初始管理员 CLI 用户名。 | `admin` |
 | `INITIAL_ADMIN_PASSWORD` | 初始管理员 CLI 密码；禁止写入日志或文档示例真实值。 | `<secret>` |
@@ -111,7 +116,8 @@ flowchart TD
 | `task_execution_failure_rate_high` | warning | 任务失败率超过 20% 持续 10 分钟 | 按 `task_name` 定位失败任务，查看 `task_failure` 日志与任务执行记录表中的错误信息 |
 
 ## 13. 相关文档
+- [生产环境 Docker 一键部署与长期运维指南](../../生产环境Docker一键部署与长期运维指南.md)
 - [项目文档总览](../README.md)
 - [快速启动](../00_project_overview/quick_start.md)
 - [Docker 启动运行指南](../../Docker启动运行指南.md)
-- [Grafana 与 Prometheus 接入说明](../../observability_grafana_prometheus接入说明.md)
+- [可观测性与指标告警](../04_infrastructure/observability.md)

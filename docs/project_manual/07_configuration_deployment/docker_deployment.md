@@ -20,20 +20,24 @@
 | `Dockerfile` | 镜像入口。 |
 | `compose.yml` | 本地编排。 |
 | `compose.production.yml` | 生产覆盖。 |
-| `.github/workflows/production-image.yml` | 在 CI 构建并推送后端生产镜像。 |
+| `compose.production.small.yml` | 2 核 2 GiB 主机小规格资源预算覆盖（常驻 7 容器上限合计 1,120 MiB）。 |
+| `compose.caddy.yml` | 将 `app` 接入内部隔离网络 `fastapi-web-production-edge`。 |
+| `deploy/production.sh` | 生产环境统一部署、回滚、备份、恢复与清理编排脚本。 |
+| `deploy/local-release-check.ps1` | 本机双仓发布预检与 CI 镜像等待脚本。 |
+| `.github/workflows/production-image.yml` | 在 CI 预检 Compose 覆盖并构建推送后端不可变镜像。 |
 
 ## 4. 核心结论
 - `APP_ENV` 选择 development/test/production。
 - 生产环境禁用 `.env` 读取；容器进程最终必须具备 `DATABASE_URL`、带密码的 `REDIS_URL`、带账号密码的 `RABBITMQ_URL`、不少于 32 字符且非示例值的 `JWT_SECRET`。`compose.production.yml` 通过 `POSTGRES_*`、`REDIS_PASSWORD`、`RABBITMQ_*` 拼装前三个连接串。
-- `compose.yml` 本地暴露 PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 使用 `ports: !reset []` 收紧 PostgreSQL、Redis、RabbitMQ 端口，应用端口仍由 `APP_HOST_PORT` 控制。
+- `compose.yml` 本地暴露 `app`、PostgreSQL、Redis、RabbitMQ；`compose.production.yml` 对 PostgreSQL、Redis、RabbitMQ 与 `app` 全部使用 `ports: !reset []` 关闭宿主机端口暴露，生产环境仅通过 `deploy/caddy/compose.yml` 中的 Caddy 网关对外暴露入口。
 - Dockerfile healthcheck 会根据 `runtime.web.api_prefix` 拼接探活路径；默认检查严格就绪端点 `/health/ready`。
 - 当前 `Dockerfile` 复制整个 `src` 目录，因此 `src/infrastructure/testing` 会出现在镜像文件系统；这些测试 support 不属于生产装配入口。待确认：如果组织镜像策略禁止测试 helper 入镜，需要调整构建或发布策略。
-- 生产任务拓扑已显式拆分：`app` 是 Funboost producer-only 节点，`task-worker` profile 运行 `src.cli.run_task_worker` 消费 RabbitMQ；两者共享 `task_execution_probe` 注册、可靠发布拓扑和生产安全校验。
+- 生产任务拓扑已显式拆分：`app` 是 Funboost producer-only 节点，`task-worker` 运行 `src.cli.run_task_worker` 消费 RabbitMQ（`compose.production.yml` 通过 `profiles: !reset []` 使其在生产默认常驻启动）；两者共享 `task_execution_probe` 注册、可靠发布拓扑和生产安全校验。
 
 ## 5. 结构说明
 配置加载先由 `APP_ENV` 选择 environment 层级并合并 TOML，再应用非 production dotenv 和进程环境变量覆盖；部署入口通过 Compose 注入服务地址和密钥。
 
-本地 Docker 栈使用 `docker compose --env-file .env.docker.example up --build`；生产 Web 栈必须叠加覆盖文件。生产部署使用 GitHub Actions 构建的后端镜像，服务器通过 `BACKEND_IMAGE` 拉取并以 Digest 启动；需要任务消费时追加 `--profile task-worker`。生产环境不要直接使用示例占位值作为真实密钥。
+本地 Docker 栈使用 `docker compose --env-file .env.docker.example up --build`；生产 Web 栈统一由 `deploy/production.sh` 驱动（加载 `compose.yml`、`compose.production.yml`、`compose.caddy.yml`，小规格主机自动追加 `compose.production.small.yml`），拉取 GitHub Actions 构建的 SHA 镜像并锁定 `@sha256` Digest 启动。生产环境不要直接使用示例占位值作为真实密钥。
 
 ## 6. 工作流程
 ```mermaid
@@ -81,7 +85,7 @@ flowchart TD
 | `REDIS_URL` | Redis 连接串；生产必须包含密码。 | `redis://:password@redis:6379/0` |
 | `RABBITMQ_URL` | RabbitMQ 连接串；生产必须包含专用账号和密码，禁止 `guest/guest`。 | `amqp://user:password@rabbitmq:5672/%2F` |
 | `JWT_SECRET` | JWT 密钥；生产至少 32 字符且不能使用示例/本地片段。 | 至少 32 字符的随机字符串 |
-| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 引导管理员密码覆盖；生产长期运行应为空或不启用 bootstrap admin。 | `<secret-or-empty>` |
+| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 基础 Compose 插值要求非空。生产保持常驻引导关闭，初始化 CLI 使用独立的一次性密码。 | 由初始化脚本生成随机值 |
 | `RUNTIME_WEB_API_PREFIX` | 覆盖 API 前缀。 | `/api` |
 | `INITIAL_ADMIN_USERNAME` | 初始管理员 CLI 用户名。 | `admin` |
 | `INITIAL_ADMIN_PASSWORD` | 初始管理员 CLI 密码；禁止写入日志或文档示例真实值。 | `<secret>` |

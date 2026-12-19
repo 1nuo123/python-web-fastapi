@@ -40,7 +40,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping",
+          "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli -e ping",
         ]
       interval: 10s
       timeout: 5s

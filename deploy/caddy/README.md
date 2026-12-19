@@ -15,31 +15,19 @@ not already exist and rejects an existing network with a different subnet.
 The maintained Chinese deployment and operations runbook is
 [`docs/生产环境Docker一键部署与长期运维指南.md`](../../docs/生产环境Docker一键部署与长期运维指南.md).
 
-The public entry is `https://nuotop.xyz`. Point the apex DNS A record at
-`39.96.201.189`, then clone the two
-repositories as siblings on the server:
+The default public entry is `https://nuotop.xyz`. Follow the runbook above
+for DNS, Git access, GHCR login and bootstrap. Run deployment commands from
+the backend repository with the frontend repository next to it.
 
-```bash
-install -d -m 755 /opt/web
-cd /opt/web
-git clone git@github-backend:1nuo123/python-web-fastapi.git
-git clone git@github-frontend:1nuo123/typescript-web-nuxt.git
-```
+Use the update command printed by `deploy/local-release-check.ps1 -StrictClean -WaitCi`.
+The server validates the Caddyfile before migration. Compose uses the
+`io.fastapi-web.caddyfile-sha256` label to notice edits and remount the file
+when its contents change. A gateway recreation can interrupt WebSockets.
+To force a validated recreation, run `bash deploy/production.sh reload-caddy`.
 
-Generate untracked production secrets and start the complete stack with the
-one-time bootstrap command:
-
-```bash
-cd /opt/web/python-web-fastapi
-bash deploy/production.sh bootstrap
-```
-
-Routine releases use `bash deploy/production.sh update`; it creates a
-PostgreSQL backup, verifies that CI has published the exact images for both
-repository commits, fast-forwards both repositories, pulls immutable image
-Digests, runs migrations, and verifies readiness. The production host never
-builds the frontend or backend images. Run `bash deploy/production.sh help` for
-the complete command list.
+The default probes connect to local Caddy with the production hostname and
+validate the TLS certificate. Verify public DNS and any CDN separately.
+Application rollback keeps the current gateway configuration.
 
 The environment generator creates three mode-`600` files:
 

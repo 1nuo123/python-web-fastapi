@@ -9,6 +9,8 @@ x-production-logging: &production-logging
 services:
   caddy:
     image: caddy:2.10.2-alpine
+    labels:
+      io.fastapi-web.caddyfile-sha256: '${CADDYFILE_SHA256:-}'
     restart: unless-stopped
     init: true
     stop_grace_period: 20s

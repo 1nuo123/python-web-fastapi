@@ -9,6 +9,7 @@ run in CI without a secret-scanning service.
 
 from __future__ import annotations
 
+import argparse
 import re
 from pathlib import Path
 
@@ -36,12 +37,12 @@ def _violations(path: Path) -> list[str]:
 
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frontend-root", type=Path, default=root.parent / "typescript-web-nuxt")
+    args = parser.parse_args()
     violations: list[str] = []
-    for relative_path in (
-        Path(".env.production.local"),
-        Path("../typescript-web-nuxt/.env.production.local"),
-    ):
-        path = (root / relative_path).resolve()
+    for directory in (root, args.frontend_root):
+        path = directory.resolve() / ".env.production.local"
         if path.is_file():
             violations.extend(_violations(path))
     if violations:
