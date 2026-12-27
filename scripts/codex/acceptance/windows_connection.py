@@ -317,10 +317,6 @@ async def binary_acceptance(directory, settings, app, boundary, report):
         if "--scheduler" in sys.argv:
             await scheduler_acceptance(args, directory, settings, runtime, status_store, report)
     finally:
-        log = directory / "logs/agent.log"
-        if log.exists():
-            (ROOT / ".codex-validation-logs/binary-agent.log").write_bytes(log.read_bytes())
-        report["process_exit_code"] = process.returncode
         for owned in reversed(owned_processes):
             if owned.returncode is not None:
                 continue
@@ -337,6 +333,12 @@ async def binary_acceptance(directory, settings, app, boundary, report):
                 pass
             await asyncio.wait_for(owned.wait(), 15)
         await asyncio.gather(waiting, return_exceptions=True)
+        report["process_exit_code"] = process.returncode
+        log = directory / "logs/agent.log"
+        if log.exists():
+            destination = ROOT / ".codex-validation-logs/binary-agent.log"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(log.read_bytes())
 
 
 async def scheduler_acceptance(args, directory, settings, runtime, status_store, report):

@@ -226,16 +226,16 @@ class CodexHostAgentCli:
         lock_path = runtime_settings.agent.state_database.with_suffix(".lock")
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         agent_logger = logging.getLogger("codex_host_agent")
-        agent_logger.info(
-            "启动 Codex Host Agent，工作区：%s",
-            [workspace.display_name for workspace in runtime_settings.workspaces],
-        )
         with portalocker.Lock(
             lock_path,
             mode="a",
             timeout=0,
             flags=portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
-        ):
+        ), self._runtime_logging(config_path.parent):
+            agent_logger.info(
+                "启动 Codex Host Agent，工作区：%s",
+                [workspace.display_name for workspace in runtime_settings.workspaces],
+            )
             with self._hold_runtime_profile_resources(
                 state_directory=runtime_settings.agent.state_database.parent
             ):
@@ -817,12 +817,8 @@ class CodexHostAgentCli:
             and not bootstrap_path.is_file()
         ):
             bootstrap_path = config_path.with_name(AGENT_BOOTSTRAP_FILE_NAME)
-        configure_cli_stderr_logging()
-        if command != AGENT_COMMAND_DOCTOR or not (
-            arguments.update_health_gate or arguments.local_only
-        ):
-            self._configure_logging(config_path.parent)
         try:
+            configure_cli_stderr_logging()
             if command == AGENT_COMMAND_LAUNCH:
                 return self.run_launcher(
                     config_path=config_path,
@@ -909,22 +905,45 @@ class CodexHostAgentCli:
             return AGENT_USER_ERROR_EXIT_CODE if expected_error else AGENT_RUNTIME_ERROR_EXIT_CODE
         return 0
 
-    def _configure_logging(self, state_directory: Path) -> None:
-        state_directory.mkdir(parents=True, exist_ok=True)
+    @contextmanager
+    def _runtime_logging(self, state_directory: Path) -> Iterator[None]:
+        """Only the runtime lock holder may rotate agent.log."""
+        logger = logging.getLogger("codex_host_agent")
+        previous_level, previous_propagation = logger.level, logger.propagate
+        try:
+            handler = self._configure_logging(state_directory)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("本机文件日志暂不可用 (%s)。", type(exc).__name__)
+            yield
+            return
+        try:
+            yield
+        except Exception:
+            logger.exception("Agent 运行失败。")
+            raise
+        finally:
+            logger.removeHandler(handler)
+            logger.propagate = previous_propagation
+            logger.setLevel(previous_level)
+            handler.close()
+
+    def _configure_logging(self, state_directory: Path) -> logging.handlers.RotatingFileHandler:
         log_directory = state_directory / "logs"
-        log_directory.mkdir(parents=True, exist_ok=True)
-        log_path = (log_directory / "agent.log").resolve()
+        WindowsCurrentUserAclEnforcer().enforce_log_directory(log_directory)
+        log_path = log_directory / "agent.log"
+        for index in range(AGENT_LOG_BACKUP_COUNT + 1):
+            candidate = log_path.with_name(f"agent.log.{index}") if index else log_path
+            if candidate.is_symlink() or (candidate.exists() and candidate.stat().st_nlink != 1):
+                raise OSError("本机日志不允许链接文件。")
         agent_logger = logging.getLogger("codex_host_agent")
-        agent_logger.setLevel(logging.INFO)
-        agent_logger.propagate = False
         rotating_handlers = [
             existing
             for existing in agent_logger.handlers
             if isinstance(existing, logging.handlers.RotatingFileHandler)
         ]
-        if any(Path(existing.baseFilename).resolve() == log_path for existing in rotating_handlers):
-            return
         for existing in rotating_handlers:
+            if Path(existing.baseFilename) == log_path.absolute():
+                return existing
             agent_logger.removeHandler(existing)
             existing.close()
         handler = logging.handlers.RotatingFileHandler(
@@ -934,7 +953,10 @@ class CodexHostAgentCli:
             encoding="utf-8",
         )
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        agent_logger.setLevel(logging.INFO)
+        agent_logger.propagate = False
         agent_logger.addHandler(handler)
+        return handler
 
     def _validate_codex_prerequisite(self, codex_binary: str) -> None:
         try:

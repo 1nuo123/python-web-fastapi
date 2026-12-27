@@ -135,11 +135,7 @@ class _LocalStderrHandler(logging.handlers.RotatingFileHandler):
 
     def _prepare_log(self) -> None:
         path = self._path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.parent.resolve() != path.parent.absolute():
-            raise OSError("本机诊断日志目录不能经过重定向。")
-        if sys.platform == "win32":
-            self._acl.enforce(path.parent)
+        self._acl.enforce_log_directory(path.parent)
         backup = path.with_name(f"{path.name}.1")
         for candidate in (path, backup):
             if candidate.is_symlink() or (candidate.exists() and candidate.stat().st_nlink != 1):

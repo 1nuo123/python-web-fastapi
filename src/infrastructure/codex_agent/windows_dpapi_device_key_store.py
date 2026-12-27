@@ -92,7 +92,15 @@ class WindowsCurrentUserAclEnforcer:
     def enforce(self, path: Path) -> None:
         """当前用户拥有密钥的读写与删除权，以支持撤销和轮换收尾。"""
 
-        self._enforce(path, rights="R,W,D")
+        self._enforce(path, rights="(R,W,D)")
+
+    def enforce_log_directory(self, directory: Path) -> None:
+        """Protect rotated and newly created logs with an inheritable user-only ACE."""
+        directory.mkdir(parents=True, exist_ok=True)
+        if directory.resolve() != directory.absolute():
+            raise OSError("本机诊断日志目录不能经过重定向。")
+        if sys.platform == "win32":
+            self._enforce(directory, rights="(OI)(CI)M")
 
     def enforce_config(self, path: Path) -> None:
         """配置允许当前用户原子替换及删除；密钥权限保持独立。"""
@@ -121,14 +129,14 @@ class WindowsCurrentUserAclEnforcer:
                     str(path),
                     "/inheritance:r",
                     "/grant:r",
-                    f"*{identity[1]}:({rights})",
+                    f"*{identity[1]}:{rights}",
                 ),
                 timeout_seconds=10,
                 log_category=WindowsSubprocessLogCategory.WINDOWS,
             )
         )
         if acl_result.return_code != 0:
-            raise OSError("设备密钥 ACL 收敛失败。")
+            raise OSError("无法设置当前用户的文件访问权限。")
 
 
 class WindowsDpapiDeviceKeyStore(AgentDeviceKeyStorePort):
