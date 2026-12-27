@@ -13,6 +13,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.infrastructure.process.windows_process_job import WindowsProcessJob
+
 WINDOWS_SUBPROCESS_DEFAULT_TIMEOUT_SECONDS: Final = 60.0
 WINDOWS_SUBPROCESS_OUTPUT_ENCODING: Final = "utf-8"
 WINDOWS_SUBPROCESS_OUTPUT_ERROR_POLICY: Final = "replace"
@@ -27,6 +29,7 @@ class WindowsCommandProcessExtension(BaseModel):
 
     kind: Literal["windows_command_process"] = "windows_command_process"
     schema_version: Literal["1.0"] = WINDOWS_SUBPROCESS_SCHEMA_VERSION
+    kill_tree_on_exit: bool = False
 
 
 class WindowsAppServerProcessExtension(BaseModel):
@@ -171,11 +174,12 @@ class WindowsSubprocessLauncher:
         """创建异步子进程，沿用同一无窗口参数。"""
 
         creation_flags = self._policy.creation_flags
-        if (
-            os.name == "nt"
-            and isinstance(request.extension, WindowsAppServerProcessExtension)
-            and request.extension.start_suspended
-        ):
+        suspended = (
+            request.extension.start_suspended
+            if isinstance(request.extension, WindowsAppServerProcessExtension)
+            else request.extension.kill_tree_on_exit
+        )
+        if os.name == "nt" and suspended:
             creation_flags |= 0x00000004  # CREATE_SUSPENDED: 先绑定 Job，再运行任何子进程代码。
         return await asyncio.create_subprocess_exec(
             *request.argv,
@@ -194,7 +198,13 @@ class WindowsSubprocessLauncher:
 
         started_at = time.monotonic()
         process = await self.create_async(request, stdin=asyncio.subprocess.PIPE)
+        job = None
         try:
+            if (
+                isinstance(request.extension, WindowsCommandProcessExtension)
+                and request.extension.kill_tree_on_exit
+            ):
+                job = WindowsProcessJob(process.pid, resume=True)
             stdout, stderr = await asyncio.wait_for(
                 process.communicate(
                     request.input_text.encode(WINDOWS_SUBPROCESS_OUTPUT_ENCODING)
@@ -203,11 +213,19 @@ class WindowsSubprocessLauncher:
                 ),
                 timeout=request.timeout_seconds,
             )
-        except (TimeoutError, asyncio.CancelledError):
+        except BaseException:
+            if job is not None:
+                job.close()
             if process.returncode is None:
-                process.kill()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
                 await process.wait()
             raise
+        finally:
+            if job is not None:
+                job.close()
         return WindowsSubprocessResult(
             return_code=process.returncode if process.returncode is not None else -1,
             stdout=stdout.decode(

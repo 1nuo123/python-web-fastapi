@@ -28,6 +28,9 @@ from src.infrastructure.auth.oauth2_scheme_provider import OAuth2SchemeProvider
 from src.infrastructure.auth.password_hasher import PasswordHasher
 from src.infrastructure.logging.log_event_builder import LogEventBuilder
 from src.infrastructure.logging.structured_log_handler import StructuredLogHandler
+from src.infrastructure.request_execution_bridge import RequestExecutionBridge
+from src.infrastructure.resource_slot.shared_async_http_client import SharedAsyncHttpClient
+from src.infrastructure.resource_slot.shared_http_client import SharedHttpClient
 from src.infrastructure.resource_slot.shared_http_resource_manager import (
     SharedHttpResourceSet,
 )
@@ -116,13 +119,16 @@ class RuntimeBundle:
 @dataclass(slots=True)
 class RetiredRuntimeResources:
     """
-    待延迟释放的旧运行时资源。
+    待延迟释放的旧运行时资源（仅承载真正被新实例替换下来的退役资源）。
     """
 
-    http_resources: SharedHttpResourceSet | None
-    outbox_publisher: TaskExecutionOutboxPublisher | None
-    dispatcher: TaskDispatcher | None
-    message_bus: MessageBus | None
+    http_resources: SharedHttpResourceSet | None = None
+    request_execution_bridge: RequestExecutionBridge | None = None
+    http_client: SharedHttpClient | None = None
+    async_http_client: SharedAsyncHttpClient | None = None
+    outbox_publisher: TaskExecutionOutboxPublisher | None = None
+    dispatcher: TaskDispatcher | None = None
+    message_bus: MessageBus | None = None
 
 
 @dataclass(slots=True)

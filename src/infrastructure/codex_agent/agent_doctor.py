@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 import socket
 import sqlite3
 import time
+from pathlib import Path
+from typing import Final
 from urllib.parse import urlparse
 
 import httpx
@@ -20,12 +23,9 @@ from src.core.codex_contract.agent_runtime_health_contract import (
     AgentDoctorReport,
 )
 from src.core.codex_contract.app_server_jsonrpc_contract import AppServerRpcError
+from src.core.codex_contract.app_server_used_contract import CodexCompatibilityState
 from src.core.codex_contract.connection_session_contract import CodexConnectionProtocolVersion
 from src.core.http_contract.outbound_http_client_contract import AsyncHttpClientDetail
-from src.domain.codex.codex_compatibility_policy import (
-    CodexCompatibilityDecision,
-    CodexConnectionCompatibilityTuple,
-)
 from src.infrastructure.codex_agent.agent_configuration import (
     CodexHostAgentSettings,
 )
@@ -36,16 +36,25 @@ from src.infrastructure.codex_agent.agent_secret_store import (
     AgentSecretNotFoundError,
     AgentSecretStorePort,
 )
+from src.infrastructure.codex_agent.app_server_contract_evaluator import AppServerContractEvaluator
 from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
 from src.infrastructure.codex_agent.app_server_process_supervisor import (
+    LOCAL_STDERR_LINE_MAX_CHARS,
     AppServerIncompatibleError,
     AppServerProcessSupervisor,
+    sanitize_local_stderr_text,
 )
+from src.infrastructure.logging.sensitive_text_redactor import SensitiveTextRedactor
 from src.infrastructure.process.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
 )
 from src.infrastructure.resource_slot.shared_async_http_client import SharedAsyncHttpClient
+
+LOCAL_STDERR_LOG_FILE_NAME: Final[str] = "app-server-stderr.log"
+DOCTOR_STDERR_TAIL_LINE_LIMIT: Final[int] = 10
+DOCTOR_STDERR_TAIL_READ_BYTES: Final[int] = 16_384
+DOCTOR_CHECK_DETAIL_MAX_CHARS: Final[int] = 256
 
 
 class AgentDoctor:
@@ -58,12 +67,104 @@ class AgentDoctor:
         secret_store: AgentSecretStorePort | None = None,
         device_key_store: AgentDeviceKeyStorePort | None = None,
         subprocess_launcher: WindowsSubprocessLauncher | None = None,
+        local_stderr_log_path: Path | None = None,
     ) -> None:
         self._settings = settings
         self._secret_store = secret_store
         self._device_key_store = device_key_store
         self._subprocess_launcher = subprocess_launcher or WindowsSubprocessLauncher()
+        self._local_stderr_log_path = local_stderr_log_path or (
+            settings.agent.state_database.parent / "logs" / LOCAL_STDERR_LOG_FILE_NAME
+        )
+        self._stderr_redactor = SensitiveTextRedactor()
         self._registry = AppServerManifestRegistry()
+
+    def read_recent_stderr_lines(
+        self,
+        *,
+        max_lines: int = DOCTOR_STDERR_TAIL_LINE_LIMIT,
+    ) -> tuple[str, ...]:
+        """从本机受控 app-server-stderr.log 尾部只读提取最近脱敏行（严禁远端上报）。"""
+
+        if max_lines <= 0 or not self._local_stderr_log_path.is_file():
+            return ()
+        try:
+            with self._local_stderr_log_path.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                total_size = stream.tell()
+                offset = max(0, total_size - DOCTOR_STDERR_TAIL_READ_BYTES)
+                stream.seek(offset, os.SEEK_SET)
+                tail_bytes = stream.read()
+        except OSError:
+            return ()
+        text = tail_bytes.decode("utf-8", errors="replace")
+        raw_lines = text.splitlines()
+        if offset > 0 and len(raw_lines) > 1:
+            raw_lines = raw_lines[1:]
+        extracted: list[str] = []
+        for raw_line in raw_lines:
+            cleaned = sanitize_local_stderr_text(
+                raw_line,
+                redactor=self._stderr_redactor,
+                max_chars=LOCAL_STDERR_LINE_MAX_CHARS,
+            )
+            if cleaned:
+                extracted.append(cleaned)
+        return tuple(extracted[-max_lines:])
+
+    def _attach_local_stderr_summary(self, check: AgentDoctorCheck) -> AgentDoctorCheck:
+        if check.state not in {AgentDoctorCheckState.BLOCKED, AgentDoctorCheckState.FAILED}:
+            return check
+        recent_lines = self.read_recent_stderr_lines(max_lines=DOCTOR_STDERR_TAIL_LINE_LIMIT)
+        if not recent_lines:
+            return check
+        compact_lines: list[str] = []
+        for line in recent_lines:
+            marker_end = line.find("] ")
+            body = line[marker_end + 2 :].strip() if marker_end != -1 else line
+            if body:
+                compact_lines.append(body)
+        if not compact_lines:
+            return check
+        base_detail = (check.detail or check.reason_code).rstrip("。； ")
+        stderr_excerpt = " | ".join(compact_lines)
+        merged_detail = (
+            f"{base_detail}；本机stderr最近{len(compact_lines)}行脱敏摘要：{stderr_excerpt}"
+        )[:DOCTOR_CHECK_DETAIL_MAX_CHARS]
+        return check.model_copy(update={"detail": merged_detail})
+
+    def update_health_gate(self) -> AgentDoctorReport:
+        """只检查候选运行所需的本地资源，外部 CLI 和工作区仅供参考。"""
+        AppServerContractEvaluator().self_check()
+        database = self._check_state_database(read_only=True)
+        key = self._check_secret_store()
+        binary = shutil.which(self._settings.agent.codex_binary)
+        checks = (
+            database,
+            key,
+            AgentDoctorCheck(
+                name="app_server",
+                state=AgentDoctorCheckState.PASS,
+                reason_code="contract_self_check_ok",
+            ),
+            AgentDoctorCheck(
+                name="codex_binary",
+                state=AgentDoctorCheckState.PASS if binary else AgentDoctorCheckState.WARN,
+                reason_code="codex_binary_present" if binary else "codex_binary_unavailable",
+            ),
+            self._check_workspaces(),
+        )
+        healthy = all(item.state == AgentDoctorCheckState.PASS for item in (database, key))
+        return AgentDoctorReport(
+            agent_version=self._settings.protocol.agent_version,
+            codex_version=None,
+            schema_digest=None,
+            state_database=self._settings.agent.state_database,
+            checks=checks,
+            exit_code=AgentDoctorExitCode.HEALTHY
+            if healthy
+            else AgentDoctorExitCode.USER_ACTION_REQUIRED,
+        )
 
     async def run(self, *, local_only: bool = False) -> AgentDoctorReport:
         """执行本地版本、SQLite、目录、DPAPI 与控制面 DNS 检查。"""
@@ -79,12 +180,19 @@ class AgentDoctor:
             warning_handler=ignore,
             logger=logging.getLogger(__name__),
             manifest_registry=self._registry,
+            minimum_codex_version=self._settings.protocol.minimum_codex_version,
+            blocked_codex_versions=frozenset(self._settings.protocol.blocked_codex_versions),
+            allow_experimental_api=self._settings.protocol.allow_experimental_api,
+            state_dir=self._settings.agent.state_database.parent,
             subprocess_launcher=self._subprocess_launcher,
+            local_stderr_log_path=self._local_stderr_log_path,
         )
         self._observed_schema_digest: str | None = None
-        protocol = await self._check_local_protocol(supervisor, health_only=local_only)
+        protocol = self._attach_local_stderr_summary(
+            await self._check_local_protocol(supervisor, health_only=local_only)
+        )
         checks = [
-            self._check_state_database(),
+            self._check_state_database(read_only=local_only),
             self._check_workspaces(),
             self._check_codex_binary(supervisor.observed_version),
             self._check_secret_store(),
@@ -101,7 +209,19 @@ class AgentDoctor:
             checks.extend(
                 [await self._check_control_plane_dns(), await self._check_control_plane_service()]
             )
-        exit_code = self._choose_exit_code(tuple(checks))
+        if local_only and supervisor.observed_version is None:
+            checks = [
+                item.model_copy(update={"state": AgentDoctorCheckState.WARN})
+                if item.name in {"codex_binary", "app_server"}
+                else item
+                for item in checks
+            ]
+            relevant = tuple(
+                item for item in checks if item.name not in {"codex_binary", "app_server"}
+            )
+        else:
+            relevant = tuple(checks)
+        exit_code = self._choose_exit_code(relevant)
         return AgentDoctorReport(
             agent_version=self._settings.protocol.agent_version,
             codex_version=supervisor.observed_version,
@@ -118,30 +238,21 @@ class AgentDoctor:
             try:
                 handle = await supervisor.start()
                 self._observed_schema_digest = handle.schema_digest
-                compatibility = self._registry.evaluate_runtime(
-                    CodexConnectionCompatibilityTuple(
-                        codex_version=handle.codex_version,
-                        agent_protocol_version=self._settings.protocol.agent_schema_version.value,
-                        app_server_schema_digest=handle.schema_digest,
-                        capabilities=frozenset(
-                            item.code for item in handle.profile.detail.capabilities
-                        )
-                        if handle.profile
-                        else frozenset(),
-                    )
-                )
-                if compatibility.decision != CodexCompatibilityDecision.COMPATIBLE:
+                evaluation = supervisor.evaluation
+                if evaluation.state != CodexCompatibilityState.COMPATIBLE:
                     return AgentDoctorCheck(
                         name="app_server",
-                        state=AgentDoctorCheckState.BLOCKED,
-                        reason_code=compatibility.reason.value,
-                        detail="CLI 已初始化，但执行协议未通过审核；仅可管理设备和查看已有数据。",
+                        state=AgentDoctorCheckState.WARN,
+                        reason_code=evaluation.state.value,
+                        detail=", ".join(evaluation.degradation_reasons)[
+                            :DOCTOR_CHECK_DETAIL_MAX_CHARS
+                        ],
                     )
                 if health_only:
                     return AgentDoctorCheck(
                         name="app_server",
                         state=AgentDoctorCheckState.PASS,
-                        reason_code="app_server_initialized",
+                        reason_code=evaluation.state.value,
                         detail="候选程序、本地配置和协议初始化可用。",
                     )
                 catalog = await read_model_catalog(handle.client)
@@ -159,7 +270,7 @@ class AgentDoctor:
                 return AgentDoctorCheck(
                     name="app_server",
                     state=AgentDoctorCheckState.PASS,
-                    reason_code="app_server_ready",
+                    reason_code=evaluation.state.value,
                     detail="初始化、配置和模型目录可读；未执行模型任务。",
                 )
             finally:
@@ -168,15 +279,19 @@ class AgentDoctor:
             return AgentDoctorCheck(
                 name="app_server",
                 state=AgentDoctorCheckState.BLOCKED,
-                reason_code="codex_protocol_incompatible",
-                detail=str(exc),
+                reason_code=supervisor.evaluation.state.value,
+                detail=str(exc)[:DOCTOR_CHECK_DETAIL_MAX_CHARS],
             )
         except (OSError, RuntimeError, ValueError, AppServerRpcError) as exc:
+            evaluation = supervisor.evaluation
+            reasons = evaluation.degradation_reasons or ("app_server_unavailable",)
             return AgentDoctorCheck(
                 name="app_server",
                 state=AgentDoctorCheckState.BLOCKED,
-                reason_code="app_server_unavailable",
-                detail=f"本机协议检查失败：{type(exc).__name__}，请检查已有 CLI 配置。",
+                reason_code=evaluation.state.value,
+                detail=f"{', '.join(reasons)} ({type(exc).__name__})"[
+                    :DOCTOR_CHECK_DETAIL_MAX_CHARS
+                ],
             )
 
     def _check_runtime(self) -> AgentDoctorCheck:
@@ -225,11 +340,16 @@ class AgentDoctor:
         finally:
             await resource.close()
 
-    def _check_state_database(self) -> AgentDoctorCheck:
+    def _check_state_database(self, *, read_only: bool = False) -> AgentDoctorCheck:
         path = self._settings.agent.state_database
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            connection = sqlite3.connect(path)
+            if read_only:
+                connection = sqlite3.connect(
+                    path.resolve(strict=True).as_uri() + "?mode=ro", uri=True
+                )
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                connection = sqlite3.connect(path)
             try:
                 result = connection.execute("PRAGMA quick_check").fetchall()
                 if not result or any(str(row[0]).casefold() != "ok" for row in result):
@@ -280,13 +400,6 @@ class AgentDoctor:
                 name="codex_binary",
                 state=AgentDoctorCheckState.BLOCKED,
                 reason_code="codex_binary_unavailable",
-            )
-        if version != self._registry.release_version:
-            return AgentDoctorCheck(
-                name="codex_binary",
-                state=AgentDoctorCheckState.BLOCKED,
-                reason_code="codex_version_unreviewed",
-                detail=f"已检测到 {version}，需要 Codex CLI {self._registry.release_version}。",
             )
         return AgentDoctorCheck(
             name="codex_binary",
@@ -374,8 +487,7 @@ class AgentDoctor:
             return AgentDoctorExitCode.COMPATIBILITY_BLOCKED
         if any(
             item.state in {AgentDoctorCheckState.WARN, AgentDoctorCheckState.FAILED}
-            and item.reason_code
-            not in {"device_identity_not_probed", "agent_not_running"}
+            and item.reason_code not in {"device_identity_not_probed", "agent_not_running"}
             for item in checks
         ):
             return AgentDoctorExitCode.USER_ACTION_REQUIRED

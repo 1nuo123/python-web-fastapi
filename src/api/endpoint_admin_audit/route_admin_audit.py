@@ -23,12 +23,7 @@ from src.api.endpoint_admin_audit.contract_admin_audit import (
     AdminAuditPayloadKind,
     AdminAuditQueryPayload,
 )
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.application.ports.admin_audit_query_port import AdminAuditAction
 from src.core.exception_contract.error_code_catalog_contract import SuccessCode
 from src.core.http_contract.request_execution_contract import (
@@ -180,16 +175,12 @@ class AdminAuditBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.ADMIN_AUDIT.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供业务后台审计模块信封。
+        提供业务后台审计模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=AdminAuditRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=AdminAuditRouteCatalog().router,
         )

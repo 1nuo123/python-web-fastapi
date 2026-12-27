@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Literal, cast
 
@@ -41,6 +42,7 @@ from src.core.codex_contract.app_server_product_contract import (
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerNotificationName,
 )
+from src.core.codex_contract.app_server_used_contract import is_app_server_turn_terminal
 from src.core.codex_contract.model_catalog_contract import CodexEffectiveExecutionSettings
 from src.core.codex_contract.thread_contract import (
     CODEX_THREAD_TITLE_MAX_LENGTH,
@@ -52,6 +54,17 @@ APP_SERVER_RESPONSE_HISTORY_STATUS_FIELD = "historyStatus"
 APP_SERVER_RESPONSE_HISTORY_OMITTED = "omitted_too_large"
 APP_SERVER_RESPONSE_HISTORY_COMPLETE = "complete"
 APP_SERVER_PRODUCT_TEXT_TRUNCATION_MARKER = "\n\n[内容已截断，请在本机 Codex 中查看完整内容。]"
+
+
+# 仅用于合并新增值的提示，不参与接收判定或授权。
+_KNOWN_RATE_VALUES = {
+    "planType": frozenset(
+        "free go plus pro prolite promax team self_serve_business_prolite self_serve_business_usage_based business ent26 hc_consumption law finserv enterprise_cbp_automation enterprise_cbp_usage_based enterprise edu edu_plus edu_pro sci sci_plus unknown".split()
+    ),
+    "rateLimitReachedType": frozenset(
+        "rate_limit_reached workspace_owner_credits_depleted workspace_member_credits_depleted workspace_owner_usage_limit_reached workspace_member_usage_limit_reached".split()
+    ),
+}
 
 
 class AppServerUnknownItemTypeError(ValueError):
@@ -67,9 +80,7 @@ class AppServerProtocolAdapter:
         codex_version: str | None = None,
         manifest_registry: AppServerManifestRegistry | None = None,
     ) -> None:
-        self._codex_version = codex_version
-        self._manifest_registry = manifest_registry or AppServerManifestRegistry()
-        self._rate_limit_enums: tuple[frozenset[str], frozenset[str]] | None = None
+        self._warned_fields: set[str] = set()
 
     def adapt_notification(
         self,
@@ -198,12 +209,12 @@ class AppServerProtocolAdapter:
         }:
             turn = self._read_mapping(params, "turn")
             status = self._read_status(turn.get("status"))
-            expected = (
-                {"completed", "failed", "interrupted"}
+            supported = (
+                is_app_server_turn_terminal(status)
                 if method == AppServerNotificationName.TURN_COMPLETED
-                else {"inProgress"}
+                else status == "inProgress"
             )
-            if status not in expected:
+            if not supported:
                 raise ValueError("App Server核心turn状态尚未适配。")
             return AppServerTurnChangedDetail(
                 thread_id=self._read_string(params, "threadId"),
@@ -436,26 +447,17 @@ class AppServerProtocolAdapter:
         self._validate_nullable_credits_snapshot(snapshot, "credits")
         self._validate_nullable_spend_control_snapshot(snapshot, "individualLimit")
         self._read_required_nullable_boolean(snapshot, "spendControlReached")
-        plan_type = self._read_required_nullable_string(snapshot, "planType")
-        if self._rate_limit_enums is None:
-            version = (
-                self._codex_version
-                or self._manifest_registry.recommended_manifest().header.codex_version
-            )
-            self._rate_limit_enums = (
-                self._manifest_registry.schema_string_enum(
-                    version, "AccountRateLimitsUpdatedNotification.json", "PlanType"
-                ),
-                self._manifest_registry.schema_string_enum(
-                    version, "AccountRateLimitsUpdatedNotification.json", "RateLimitReachedType"
-                ),
-            )
-        plan_types, reached_types = self._rate_limit_enums
-        if plan_type is not None and plan_type not in plan_types:
-            raise ValueError("account/rateLimits/updated计划类型不在官方枚举内。")
-        reached_type = self._read_required_nullable_string(snapshot, "rateLimitReachedType")
-        if reached_type is not None and reached_type not in reached_types:
-            raise ValueError("account/rateLimits/updated额度状态不在官方枚举内。")
+        for key in ("planType", "rateLimitReachedType"):
+            value = self._read_required_nullable_string(snapshot, key)
+            if value is not None and len(value) > 128:
+                raise ValueError("额度字段超长。")
+            if (
+                value is not None
+                and value not in _KNOWN_RATE_VALUES[key]
+                and key not in self._warned_fields
+            ):
+                self._warned_fields.add(key)
+                logging.getLogger(__name__).warning("保留上游开放枚举字段 %s，未用于授权。", key)
 
     def _validate_nullable_rate_limit_window(
         self,
@@ -543,7 +545,7 @@ class AppServerProtocolAdapter:
             model_id=None,
             model_provider=self._read_optional_string(thread.get("modelProvider")),
             status=status or self._read_status(thread.get("status")),
-            archived=thread.get("archived") if isinstance(thread.get("archived"), bool) else None,
+            archived=archived if isinstance(archived := thread.get("archived"), bool) else None,
             created_at=self._read_optional_timestamp(thread.get("createdAt")),
             updated_at=self._read_optional_timestamp(thread.get("updatedAt")),
             recency_at=self._read_optional_timestamp(thread.get("recencyAt")),
@@ -578,10 +580,7 @@ class AppServerProtocolAdapter:
         for raw_item in raw_items:
             if not isinstance(raw_item, Mapping):
                 continue
-            try:
-                items.append(self.adapt_timeline_item(cast(Mapping[str, JsonValue], raw_item)))
-            except AppServerUnknownItemTypeError:
-                continue
+            items.append(self.adapt_timeline_item(cast(Mapping[str, JsonValue], raw_item)))
         return AppServerTurnProductSnapshot(
             turn_id=self._read_string(turn, "id"),
             status=self._read_status(turn.get("status")),
@@ -711,7 +710,19 @@ class AppServerProtocolAdapter:
                 status=self._read_tool_status(item.get("status")),
                 changes=tuple(structured_changes),
             )
-        raise AppServerUnknownItemTypeError("App Server条目类型尚未纳入产品契约。")
+        if any(
+            token in item_type.casefold()
+            for token in ("approval", "serverrequest", "permission", "control")
+        ):
+            raise AppServerUnknownItemTypeError("审批或控制请求不得作为普通条目展示。")
+        summary = item.get("summary") or item.get("text")
+        return AppServerNoticeItem(
+            item_id=item_id,
+            label=item_type[:64],
+            text=summary[:512]
+            if isinstance(summary, str)
+            else "暂不支持此条目，请在本机 Codex 中查看。",
+        )
 
     def _read_tool_status(
         self,

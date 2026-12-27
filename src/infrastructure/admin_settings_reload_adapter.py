@@ -61,7 +61,12 @@ class AdminSettingsReloadAdapter:
             )
         )
 
-    def apply_admin_settings_reload(self) -> AdminSettingsReloadResultSnapshot:
+    def apply_admin_settings_reload(
+        self,
+        *,
+        expected_digest: str,
+        expected_active_version: str | None = None,
+    ) -> AdminSettingsReloadResultSnapshot:
         """
         执行当前环境的配置热更新。
 
@@ -71,7 +76,9 @@ class AdminSettingsReloadAdapter:
 
         return self._build_result_snapshot(
             self._reload_coordinator.reload(
-                self._resource_mount.read_runtime_bundle().settings.app.environment
+                self._resource_mount.read_runtime_bundle().settings.app.environment,
+                expected_digest=expected_digest,
+                expected_active_version=expected_active_version,
             )
         )
 
@@ -91,6 +98,7 @@ class AdminSettingsReloadAdapter:
         return AdminSettingsReloadCandidateSnapshot(
             candidate_version=candidate.candidate_version,
             digest=candidate.digest,
+            active_version=candidate.active_version,
         )
 
     def _build_result_snapshot(

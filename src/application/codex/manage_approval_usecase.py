@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import JsonValue
 
+from src.application.codex.operation_settlement import settle_operation
 from src.application.ports.codex_agent_command_dispatch_port import (
     CodexAgentCommandDispatchPort,
 )
@@ -143,48 +144,59 @@ class ManageCodexApprovalUsecase:
                 ack_timeout_seconds=self._ack_timeout_seconds,
                 result_timeout_seconds=self._ack_timeout_seconds,
             )
-        except CodexHostOfflineError as exc:
+        except (CodexHostOfflineError, PermissionError) as exc:
+            denied = isinstance(exc, PermissionError)
+            reason = CodexErrorCode.STATE_CONFLICT if denied else CodexErrorCode.HOST_OFFLINE
             _, approval = await asyncio.to_thread(
                 self._update_delivery,
                 prepared,
                 CodexOperationStatus.FAILED,
                 CodexApprovalState.DELIVERY_FAILED,
-                CodexErrorCode.HOST_OFFLINE.value,
+                reason.value,
             )
             await self._event_port.publish_approval_resolved(approval)
             raise HttpFaultException(
                 status_code=HTTPStatus.CONFLICT,
-                error_code=CodexErrorCode.HOST_OFFLINE,
-                message="Codex主机离线，审批可按原Idempotency-Key重试。",
+                error_code=reason,
+                message=(
+                    "当前连接的审批权限已变更，请核对原审批状态。"
+                    if denied
+                    else "Codex主机离线，审批投递失败，请核对原审批状态。"
+                ),
             ) from exc
         except TimeoutError as exc:
-            _, approval = await asyncio.to_thread(
+            operation, _ = await asyncio.to_thread(
                 self._update_delivery,
                 prepared,
                 CodexOperationStatus.TIMED_OUT,
                 CodexApprovalState.CLAIMED,
                 CodexErrorCode.AGENT_ACK_TIMEOUT.value,
             )
-            await self._event_port.publish_approval_resolved(approval)
+            if operation.status in {
+                CodexOperationStatus.COMPLETED,
+                CodexOperationStatus.UNKNOWN,
+                CodexOperationStatus.ACKNOWLEDGED,
+            }:
+                return self._acceptance(operation, replayed=False)
             raise HttpFaultException(
                 status_code=HTTPStatus.GATEWAY_TIMEOUT,
                 error_code=CodexErrorCode.AGENT_ACK_TIMEOUT,
                 message="审批交付结果未知，必须按原command_id核对。",
             ) from exc
+        if (
+            result.command_id != prepared.operation.command_id
+            or result.operation_id != prepared.operation.operation_id
+        ):
+            raise ValueError("审批回执与原操作身份不一致。")
         if result.outcome == "unknown":
-            _, approval = await asyncio.to_thread(
+            operation, _ = await asyncio.to_thread(
                 self._update_delivery,
                 prepared,
-                CodexOperationStatus.TIMED_OUT,
+                CodexOperationStatus.UNKNOWN,
                 CodexApprovalState.CLAIMED,
                 result.error_code or CodexErrorCode.AGENT_ACK_TIMEOUT.value,
             )
-            await self._event_port.publish_approval_resolved(approval)
-            raise HttpFaultException(
-                status_code=HTTPStatus.GATEWAY_TIMEOUT,
-                error_code=CodexErrorCode.AGENT_ACK_TIMEOUT,
-                message="审批交付结果未知，必须按原command_id核对。",
-            )
+            return self._acceptance(operation, replayed=False)
         applied = result.outcome == "completed"
         operation, approval = await asyncio.to_thread(
             self._update_delivery,
@@ -192,8 +204,10 @@ class ManageCodexApprovalUsecase:
             CodexOperationStatus.COMPLETED if applied else CodexOperationStatus.FAILED,
             (CodexApprovalState.APPLIED if applied else CodexApprovalState.DELIVERY_FAILED),
             result.error_code,
+            authoritative=True,
         )
-        await self._event_port.publish_approval_resolved(approval)
+        if approval.state in {CodexApprovalState.APPLIED, CodexApprovalState.DELIVERY_FAILED}:
+            await self._event_port.publish_approval_resolved(approval)
         return self._acceptance(operation, replayed=False)
 
     def _prepare(
@@ -253,36 +267,29 @@ class ManageCodexApprovalUsecase:
                         error_code=CodexErrorCode.IDEMPOTENCY_CONFLICT,
                         message="Idempotency-Key已用于不同请求。",
                     )
-                replayed = existing.status in {
-                    CodexOperationStatus.COMPLETED.value,
-                    CodexOperationStatus.ACKNOWLEDGED.value,
-                }
-                if replayed:
-                    operation = existing
-                else:
-                    operation = existing.model_copy(
-                        update={
-                            "status": CodexOperationStatus.DISPATCHED.value,
-                            "dispatch_attempt": existing.dispatch_attempt + 1,
-                            "last_dispatched_at": now,
-                            "ack_deadline_at": now + timedelta(seconds=self._ack_timeout_seconds),
-                            "error_code": None,
-                            "updated_at": now,
-                        }
+                if existing.status in {
+                    CodexOperationStatus.UNKNOWN,
+                    CodexOperationStatus.FAILED,
+                    CodexOperationStatus.CANCELLED,
+                }:
+                    raise HttpFaultException(
+                        status_code=HTTPStatus.CONFLICT,
+                        error_code=CodexErrorCode.STATE_CONFLICT,
+                        message="请核对原审批结果，当前操作不能重新提交。",
                     )
-                    operation_repository.save(operation)
-                    if (
-                        approval.state == CodexApprovalState.DELIVERY_FAILED
-                        and approval.version == approval_version
-                    ):
-                        approval = approval.model_copy(
-                            update={
-                                "state": CodexApprovalState.CLAIMED,
-                                "updated_at": now,
-                            }
-                        )
-                        approval_repository.save(approval)
+                operation = existing
+                replayed = True
             else:
+                host = self._control_port.create_codex_host_repository(session).get_by_id_and_owner(
+                    approval.host_id,
+                    actor_subject_id,
+                )
+                if host is None or "approval.decision" not in host.compatibility.allowed_commands:
+                    raise HttpFaultException(
+                        status_code=HTTPStatus.CONFLICT,
+                        error_code=CodexErrorCode.STATE_CONFLICT,
+                        message="当前连接未开放审批决策。",
+                    )
                 if approval.risk_level == "high" and parsed_decision in {
                     CodexApprovalDecision.ACCEPT,
                     CodexApprovalDecision.ACCEPT_FOR_SESSION,
@@ -347,7 +354,7 @@ class ManageCodexApprovalUsecase:
                 deadline=now + timedelta(seconds=self._ack_timeout_seconds),
             )
             outbox_repository = self._control_port.create_codex_command_outbox_repository(session)
-            if outbox_repository.get_by_command_id(operation.command_id) is None:
+            if not replayed:
                 outbox_repository.add(
                     CodexCommandOutboxSnapshot(
                         outbox_id=uuid4(),
@@ -379,6 +386,8 @@ class ManageCodexApprovalUsecase:
         operation_status: CodexOperationStatus,
         approval_state: CodexApprovalState,
         error_code: str | None = None,
+        *,
+        authoritative: bool = False,
     ) -> tuple[CodexControlOperationSnapshot, CodexApprovalAuditSnapshot]:
         unit_of_work = self._control_port.create_unit_of_work()
         try:
@@ -406,21 +415,20 @@ class ManageCodexApprovalUsecase:
                 unit_of_work.commit()
                 return operation, approval
             now = datetime.now(UTC)
-            updated_operation = operation.model_copy(
-                update={
-                    "status": operation_status.value,
-                    "accepted_at": now
-                    if operation_status == CodexOperationStatus.COMPLETED
-                    else operation.accepted_at,
-                    "completed_at": now
-                    if operation_status
-                    in {CodexOperationStatus.COMPLETED, CodexOperationStatus.FAILED}
-                    else operation.completed_at,
-                    "error_code": error_code,
-                    "updated_at": now,
-                }
+            updated_operation = settle_operation(
+                self._control_port,
+                session,
+                operation,
+                operation_status,
+                now,
+                error_code=error_code,
+                authoritative=authoritative,
             )
-            operation_repository.save(updated_operation)
+            if updated_operation is None:
+                raise RuntimeError("审批交付状态未能结算。")
+            if updated_operation.status != operation_status:
+                unit_of_work.commit()
+                return updated_operation, approval
             # A delayed result belongs only to the reviewed proposal revision.
             if approval.version != prepared.command.params.get("approvalVersion"):
                 unit_of_work.commit()

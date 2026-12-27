@@ -74,7 +74,7 @@ class TestAgentDeviceAuthenticationUnit:
             {
                 "type": "http",
                 "method": "POST",
-                "path": "/internal/codex-agents/rotate-credential",
+                "path": "/",
                 "headers": [(b"authorization", authorization.encode("utf-8"))],
             }
         )

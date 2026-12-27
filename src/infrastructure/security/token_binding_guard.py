@@ -96,19 +96,20 @@ class TokenBindingGuard:
 
         token_digest = self.build_token_digest(token)
         ip_digest = self.build_ip_digest(ip)
-        cached_ip_digest = self._cache_store.get_value(self._build_key_by_digest(token_digest))
-        if cached_ip_digest is None:
-            self._cache_store.set_value(
-                self._build_key_by_digest(token_digest),
-                ip_digest,
-                ttl_seconds,
-            )
+        cache_key = self._build_key_by_digest(token_digest)
+        created = self._cache_store.set_value_if_absent(
+            cache_key,
+            ip_digest,
+            ttl_seconds,
+        )
+        if created:
             return TokenBindingValidationResult(
                 matched=True,
                 binding_created=True,
                 token_digest=token_digest,
                 ip_digest=ip_digest,
             )
+        cached_ip_digest = self._cache_store.get_value(cache_key)
         return TokenBindingValidationResult(
             matched=cached_ip_digest == ip_digest,
             binding_created=False,

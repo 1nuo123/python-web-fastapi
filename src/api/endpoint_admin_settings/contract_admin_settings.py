@@ -63,6 +63,7 @@ class AdminSettingsReloadCandidatePayload(BaseModel):
     schema_version: Literal["1.0"] = ADMIN_SETTINGS_RELOAD_SCHEMA_VERSION
     candidate_version: str
     digest: str
+    active_version: str | None = None
 
     @classmethod
     def from_candidate(
@@ -81,6 +82,7 @@ class AdminSettingsReloadCandidatePayload(BaseModel):
         return cls(
             candidate_version=candidate.candidate_version,
             digest=candidate.digest,
+            active_version=candidate.active_version,
         )
 
 
@@ -93,6 +95,8 @@ class AdminSettingsReloadRequestDetail(BaseModel):
 
     kind: Literal["admin_settings_reload"] = ADMIN_SETTINGS_RELOAD_REQUEST_KIND
     schema_version: Literal["1.0"] = ADMIN_SETTINGS_RELOAD_SCHEMA_VERSION
+    expected_digest: str = Field(min_length=1)
+    expected_active_version: str | None = None
 
 
 class AdminSettingsReloadResultPayload(BaseModel):

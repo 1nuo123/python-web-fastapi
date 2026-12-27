@@ -1,6 +1,6 @@
-# 本次安装连接与 CLI 兼容改造发布命令
+# 2026-10-20 安装连接与 CLI 兼容改造发布记录
 
-适用日期：2026-10-20。顺序为提交两个仓库 → 等待 CI 镜像 → 服务器统一更新 → 实际连接/任务验收 → 手动发布内部 MSI → 同步下载清单并再次部署。发布由用户执行；本命令单未执行 commit、push、部署或远端发布。
+以下为历史命令。当前 Agent 的构建与发布见 [Windows Codex Remote Agent 正式发布](codex_agent_production_release.md)。
 
 已核对后端和前端均为 `main`，远端分别是 `1nuo123/python-web-fastapi`、`1nuo123/typescript-web-nuxt`。服务器目录采用现有运维指南的 `/opt/web/python-web-fastapi` 和 `/opt/web/typescript-web-nuxt`。SSH 地址和密钥由交互输入提供，不能把 CDN 域名当 SSH 源站。按用户决定，本次手动发布不配置 Azure/TUF。
 
@@ -148,121 +148,9 @@ print(WindowsAgentTaskController(config_path=config).restart())
 Get-Content -LiteralPath "$env:LOCALAPPDATA\CodexRemoteAgent\runtime-status.json"
 ```
 
-## 5. 手动发布已验证的 0.1.42
+## 5. 历史内部版本与现行发布入口
 
-第一轮部署和真实连接验收通过后执行。本路线不运行签名工作流，网站仍以内部包展示；清单保留真实的 `source_dirty=true` 构建来源。
+本页前四节记录 2026-10-20 的部署环境和操作。0.1.42 当时采用手动内部分发，未启用自动更新。当时使用的静态清单同步命令已退役。
 
-在本机同一个 PowerShell 会话执行：
-
-```powershell
-Set-Location 'E:/python_web_fastapi/work'
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-$ReleaseVersion = '0.1.42'
-$ReleaseRepo = '1nuo123/codex-remote-agent-releases'
-$ReleaseRoot = 'E:/python_web_fastapi/codex-remote-agent-releases'
-$BuiltRelease = 'E:/python_web_fastapi/.codex-tmp/installer-release/releases/0.1.42'
-$ReleaseDirectory = Join-Path $ReleaseRoot "releases/$ReleaseVersion"
-$ExpectedMsiSha256 = '1a899d7f8dc801fb41bf57df56224aeba779ac61897150f5d6c2830a4eae3b3d'
-$Manifest = Get-Content -LiteralPath "$BuiltRelease/internal-release.json" -Raw | ConvertFrom-Json
-$ActualMsiSha256 = (Get-FileHash -LiteralPath "$BuiltRelease/CodexRemoteAgent.msi" -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($ActualMsiSha256 -ne $ExpectedMsiSha256 -or $Manifest.detail.artifact_sha256 -ne $ExpectedMsiSha256) {
-  throw 'MSI 与已验收产物不一致。'
-}
-if ($Manifest.detail.version -ne $ReleaseVersion -or $Manifest.detail.automatic_updates_enabled) {
-  throw '清单版本或通道不一致。'
-}
-if ((git -C $ReleaseRoot branch --show-current) -ne 'master') { throw '发布仓库不是 master。' }
-if (git -C $ReleaseRoot diff --cached --name-only) { throw '发布仓库已有暂存内容，请先确认。' }
-git -C $ReleaseRoot pull --ff-only origin master
-New-Item -ItemType Directory -Path $ReleaseDirectory -Force | Out-Null
-foreach ($Name in @('CodexRemoteAgent.msi', 'internal-release.json', 'SHA256SUMS.json')) {
-  $SourceFile = Join-Path $BuiltRelease $Name
-  $TargetFile = Join-Path $ReleaseDirectory $Name
-  if (Test-Path -LiteralPath $TargetFile) {
-    if ((Get-FileHash -LiteralPath $SourceFile).Hash -ne (Get-FileHash -LiteralPath $TargetFile).Hash) {
-      throw "现有发布文件不一致，禁止覆盖：$Name"
-    }
-  } else { Copy-Item -LiteralPath $SourceFile -Destination $TargetFile }
-}
-git -C $ReleaseRoot add -- "releases/$ReleaseVersion"
-git -C $ReleaseRoot diff --cached --stat
-git -C $ReleaseRoot commit -m "release: internal Codex Remote Agent $ReleaseVersion"
-git -C $ReleaseRoot push origin master
-$ReleaseCommit = (git -C $ReleaseRoot rev-parse HEAD).Trim()
-
-$ReleaseNotes = Join-Path $env:TEMP "codex-agent-$ReleaseVersion-notes.md"
-@'
-Codex Remote Agent 0.1.42 内部体验包。
-
-改进首次连接、原设备恢复、短断连续性及 CLI 版本兼容。
-服务地址为 https://nuotop.xyz。
-未签名、不启用自动更新；后续版本需手动覆盖安装。
-24 小时稳定性验收仍在进行，未计为通过。
-'@ | Set-Content -LiteralPath $ReleaseNotes -Encoding utf8
-gh release create "v$ReleaseVersion" --repo $ReleaseRepo --target $ReleaseCommit `
-  --title "Codex Remote Agent $ReleaseVersion（内部体验）" `
-  --notes-file $ReleaseNotes --draft --prerelease `
-  "$ReleaseDirectory/CodexRemoteAgent.msi" `
-  "$ReleaseDirectory/internal-release.json" `
-  "$ReleaseDirectory/SHA256SUMS.json"
-gh release view "v$ReleaseVersion" --repo $ReleaseRepo --web
-```
-
-核对草稿及三个附件后发布：
-
-```powershell
-gh release edit "v$ReleaseVersion" --repo $ReleaseRepo --draft=false --prerelease --latest=false
-```
-
-也可在同一个 GitHub 草稿页手动点 Publish release。不要重复创建 tag 或替换已发布资产。本地发布仓库另有历史未跟踪产物，以上只提交本次版本目录。2026-10-20 已将验收后的三个文件复制到该目录，复制步骤会核对已有文件后跳过；若你已完成提交或公开发布，跳过相应已完成步骤。
-
-## 6. 同步下载清单并更新后端仓库
-
-不能只上传 MSI：服务器当前下载配置还指向 0.1.38。以下复用现有同步入口，匿名下载已公开清单与 MSI，核对摘要后再更新配置。最低安全版本保持 0.1.31。
-
-```powershell
-Set-Location 'E:/python_web_fastapi/work'
-& .venv/Scripts/python.exe -m src.cli.sync_codex_agent_internal_release_metadata `
-  --manifest "$ReleaseDirectory/internal-release.json" `
-  --config config/runtime/codex_control_runtime/codex_control_runtime_base.toml `
-  --config config/runtime/codex_control_runtime/codex_control_runtime_production.toml `
-  --minimum-security-version 0.1.31
-if (git diff --cached --name-only) { throw '后端已有其他暂存内容，请先确认。' }
-git add -- config/runtime/codex_control_runtime/codex_control_runtime_base.toml `
-  config/runtime/codex_control_runtime/codex_control_runtime_production.toml
-git diff --cached --stat
-git commit -m 'release(codex): publish internal Agent 0.1.42 download metadata'
-$BackendSha = (git rev-parse HEAD).Trim()
-git push origin main
-powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1 -StrictClean -WaitCi
-```
-
-前端没有再次改动时无需重复提交。
-
-## 7. 第二次服务器更新及收尾
-
-按照第 4 节使用本次预检打印的新命令发布元数据。登录网站，打开“连接这台电脑”，确认下载版本为 0.1.42、模式为内部体验，地址指向本次 Release。
-
-本机已经安装同一 0.1.42，无需重复卸装。其他电脑用覆盖安装保留原绑定：
-
-```powershell
-$DownloadDirectory = Join-Path $env:TEMP 'codex-agent-download-0.1.42'
-New-Item -ItemType Directory -Path $DownloadDirectory -Force | Out-Null
-$DownloadedMsi = Join-Path $DownloadDirectory 'CodexRemoteAgent.msi'
-Invoke-WebRequest `
-  -Uri 'https://github.com/1nuo123/codex-remote-agent-releases/releases/download/v0.1.42/CodexRemoteAgent.msi' `
-  -OutFile $DownloadedMsi
-if ((Get-FileHash -LiteralPath $DownloadedMsi -Algorithm SHA256).Hash.ToLowerInvariant() -ne '1a899d7f8dc801fb41bf57df56224aeba779ac61897150f5d6c2830a4eae3b3d') {
-  throw '下载 MSI 与已验收产物不一致。'
-}
-$InstallLog = Join-Path $DownloadDirectory 'install.log'
-$InstallArguments = '/i "' + $DownloadedMsi + '" /qb /norestart /L*v "' + $InstallLog + '"'
-$Installer = Start-Process msiexec.exe -ArgumentList $InstallArguments -Wait -PassThru
-if ($Installer.ExitCode -notin @(0, 3010)) { throw "安装失败：$($Installer.ExitCode)，日志：$InstallLog" }
-```
-
-最终核对原主机、项目、任务输出及刷新历史，不仅以 health/ready 成功结案。若线上仍报 1002，保留服务端日志继续定位，不反复卸载或重新绑定。
-
-服务器回滚仍使用[生产运维指南](../../生产环境Docker一键部署与长期运维指南.md)的已知正常 Digest 入口。正式可信更新机制保留，本次用户选择的手动内部分发不启用它。
+当前版本按 [Windows Codex Remote Agent 正式发布](codex_agent_production_release.md) 执行。登录后核对签名目录返回的版本、安装包大小和摘要。覆盖安装后检查原主机、项目、任务输出和刷新历史。服务器回滚见[生产运维指南](../../生产环境Docker一键部署与长期运维指南.md)。
 

@@ -37,4 +37,9 @@ class CodexOperationRepositoryPort(Protocol):
 
     def add(self, snapshot: CodexControlOperationSnapshot) -> None: ...
 
-    def save(self, snapshot: CodexControlOperationSnapshot) -> None: ...
+    def save(
+        self,
+        snapshot: CodexControlOperationSnapshot,
+        *,
+        authoritative: bool = False,
+    ) -> CodexControlOperationSnapshot: ...

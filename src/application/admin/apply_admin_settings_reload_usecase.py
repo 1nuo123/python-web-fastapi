@@ -31,12 +31,24 @@ class ApplyAdminSettingsReloadUsecase:
 
         self._admin_settings_reload_port = admin_settings_reload_port
 
-    def execute(self) -> AdminSettingsReloadResultSnapshot:
+    def execute(
+        self,
+        *,
+        expected_digest: str,
+        expected_active_version: str | None = None,
+    ) -> AdminSettingsReloadResultSnapshot:
         """
         执行当前环境的配置热更新。
 
+        :param expected_digest: 调用方核对过的候选配置摘要。
+        :type expected_digest: str
+        :param expected_active_version: 调用方读取候选时的生效基线版本。
+        :type expected_active_version: str | None
         :returns: 配置热更新结果。
         :rtype: AdminSettingsReloadResultSnapshot
         """
 
-        return self._admin_settings_reload_port.apply_admin_settings_reload()
+        return self._admin_settings_reload_port.apply_admin_settings_reload(
+            expected_digest=expected_digest,
+            expected_active_version=expected_active_version,
+        )

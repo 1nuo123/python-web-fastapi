@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ REFRESH_TOKEN_MISSING_MESSAGE = "刷新令牌不存在。"
 REFRESH_TOKEN_SUBJECT_MISMATCH_MESSAGE = "刷新令牌主体不匹配。"
 REFRESH_TOKEN_SESSION_MISMATCH_MESSAGE = "刷新令牌会话不匹配。"
 REFRESH_TOKEN_SUBJECT_MISSING_MESSAGE = "刷新令牌主体不存在。"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -292,8 +294,18 @@ class RefreshAccessTokenUsecase:
         :rtype: None
         """
 
-        for throttle_subject_key in throttle_subject_keys:
-            auth_failure_throttle.clear_refresh_access_token_failures(throttle_subject_key)
+        for key_index, throttle_subject_key in enumerate(throttle_subject_keys):
+            try:
+                auth_failure_throttle.clear_refresh_access_token_failures(throttle_subject_key)
+            except Exception as exc:
+                logger.warning(
+                    "刷新令牌提交后清理失败节流缓存降级，跳过单键清理。",
+                    extra={
+                        "event_name": "auth.refresh_token.throttle_clear_degraded",
+                        "key_index": key_index,
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
     def _build_refresh_token_session_payload(
         self,

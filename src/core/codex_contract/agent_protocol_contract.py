@@ -1,4 +1,4 @@
-"""控制面与 Windows Agent 的稳定产品协议。"""
+"""控制面与 Windows Agent 的协议版本无关内部规范数据模型。"""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ from src.core.codex_contract.approval_contract import (
 )
 from src.core.codex_contract.host_contract import CodexApprovalPolicy, CodexSandboxMode
 from src.core.codex_contract.thread_contract import CodexThreadTitleSource
+from src.core.codex_contract.workspace_contract import CodexWorkspaceExecutionPreferences
 
 CODEX_AGENT_PROTOCOL_VERSION: Final = "1.0"
 CODEX_AGENT_CONVERSATION_SNAPSHOT_SCHEMA_VERSION: Final = "1.0"
 
 
 class CodexAgentHello(BaseModel):
-    """Agent 建立设备认证连接后发送的版本与能力声明。"""
+    """Agent 建立设备认证连接后归一化到控制面内部的规范能力声明。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -37,18 +38,8 @@ class CodexAgentHello(BaseModel):
     capabilities: dict[str, JsonValue] = Field(default_factory=dict)
 
 
-class CodexAgentHelloAck(BaseModel):
-    """控制面接受 Agent 连接后返回的连接代次。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    host_id: UUID
-    connection_epoch: int = Field(ge=1)
-    heartbeat_seconds: int = Field(gt=0)
-
-
 class CodexAgentHeartbeat(BaseModel):
-    """Agent 心跳及本地 App Server 代次。"""
+    """Agent 心跳及本地 App Server 代次内部模型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -59,7 +50,7 @@ class CodexAgentHeartbeat(BaseModel):
 
 
 class CodexAgentCommand(BaseModel):
-    """控制面提交后投递的稳定 Agent 命令。"""
+    """控制面与 Agent 执行器共用的内部稳定命令模型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -77,7 +68,7 @@ class CodexAgentCommand(BaseModel):
 
 
 class CodexAgentCommandAck(BaseModel):
-    """Agent 对命令落盘、重放或待核对状态的确认。"""
+    """Agent 对命令落盘、重放或待核对状态的内部确认模型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -89,7 +80,7 @@ class CodexAgentCommandAck(BaseModel):
 
 
 class CodexAgentCommandResult(BaseModel):
-    """命令结果；正文仅实时转发，不由本地账本保存。"""
+    """命令执行结果内部模型；正文仅实时转发，不由本地账本保存。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -102,7 +93,7 @@ class CodexAgentCommandResult(BaseModel):
 
 
 class CodexAgentRealtimeEvent(BaseModel):
-    """从 App Server 映射出的实时事件。"""
+    """从 App Server 映射出的内部实时事件规范模型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -113,12 +104,13 @@ class CodexAgentRealtimeEvent(BaseModel):
     params: JsonValue
     detail: AgentEventDetail | None = None
     product_notification: AppServerProductNotification | None = None
+    connection_epoch: int | None = Field(default=None, ge=1, exclude=True)
     source_epoch: UUID | None = None
     source_seq: int | None = Field(default=None, ge=0)
 
 
 class CodexAgentApprovalOpened(BaseModel):
-    """Agent 将 App Server server request 收窄后的审批事件。"""
+    """Agent 将 App Server server request 收窄后的内部审批事件模型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -136,11 +128,8 @@ class CodexAgentApprovalOpened(BaseModel):
     expires_at: datetime
 
 
-from src.core.codex_contract.workspace_contract import CodexWorkspaceExecutionPreferences
-
-
 class CodexAgentWorkspaceSnapshot(BaseModel):
-    """本地白名单工作区的脱敏声明。"""
+    """本地白名单工作区的脱敏声明内部模型。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -153,7 +142,7 @@ class CodexAgentWorkspaceSnapshot(BaseModel):
 
 
 class AgentConversationSnapshotDetail(BaseModel):
-    """Agent 仅向控制面发送的会话索引强类型扩展。"""
+    """Agent 向控制面同步的会话索引强类型扩展内部模型。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -174,7 +163,7 @@ class AgentConversationSnapshotDetail(BaseModel):
 
 
 class CodexAgentStateSnapshot(BaseModel):
-    """Agent 重连后用于收敛控制面状态的权威快照。"""
+    """Agent 重连后用于收敛控制面状态的内部权威快照模型。"""
 
     model_config = ConfigDict(extra="forbid")
 

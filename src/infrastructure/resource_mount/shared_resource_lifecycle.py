@@ -9,7 +9,10 @@ if TYPE_CHECKING:
 
 import logging
 import threading
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
+from functools import partial
 from http import HTTPStatus
 
 from sqlalchemy.engine import Engine
@@ -162,6 +165,7 @@ from src.infrastructure.resource_mount.shared_resource_constants import (
 )
 from src.infrastructure.resource_mount.shared_resource_models import (
     AuthSupportAccessor,
+    CodexRuntimeAccessor,
     HttpRuntimeAccessor,
     LoggingSupportAccessor,
     RetiredRuntimeResources,
@@ -216,7 +220,11 @@ from src.infrastructure.settings.settings_apply_transaction import (
     SettingsApplyTransaction,
 )
 from src.infrastructure.settings.settings_identity import identify_settings
-from src.infrastructure.settings.settings_snapshot_store import SettingsStateHolder
+from src.infrastructure.settings.settings_snapshot_store import (
+    SettingsSnapshot,
+    SettingsSnapshotStore,
+    SettingsStateHolder,
+)
 from src.infrastructure.streaming.streaming_runtime_factory import (
     StreamingOperationComponentSet,
     StreamingRuntimeFactory,
@@ -372,6 +380,8 @@ class SharedResourceLifecycle:
         self._streaming_resources: StreamingRuntimeResourceSet | None = None
         self._pending_streaming_components: list[StreamingOperationComponentSet] = []
         self._codex_control_runtime: CodexControlRuntime | None = None
+        self._snapshot_store: SettingsSnapshotStore | None = None
+        self._codex_policy_reload_callbacks: list[Callable[[ApplicationSettings], None]] = []
         self._last_resource_release_result: RuntimeResourceReleaseEnvelope | None = None
         self._runtime_accessor_refresher = RuntimeAccessorRefresher()
         self._capacity_policy_resolver = RuntimeCapacityPolicyResolver()
@@ -396,6 +406,7 @@ class SharedResourceLifecycle:
         self._auth_failure_throttle: AuthFailureThrottle | None = None
 
         self._http_runtime_accessor = HttpRuntimeAccessor(resource_set=None)
+        self._health_snapshot: HealthSettingsSnapshot
         self._runtime_generation = 0
         self._metrics_registry: PrometheusMetricsRegistry | None = None
         self._session_factory: SqlAlchemySessionFactory | None = None
@@ -473,6 +484,48 @@ class SharedResourceLifecycle:
             structured_log_handler=self._structured_log_handler,
             pending_log_events=self._pending_log_events,
         )
+
+    @property
+    def reload_lock(self) -> threading.RLock:
+        """暴露重载可重入锁，供配置重载协调器与生命周期共享同一临界区。"""
+
+        return self._reload_lock
+
+    def install_settings_snapshot_store(
+        self,
+        snapshot_store: SettingsSnapshotStore,
+    ) -> None:
+        """绑定配置快照存储，以便在重载锁提交阶段原子推进快照。"""
+
+        self._snapshot_store = snapshot_store
+
+    def register_codex_policy_reload_callback(
+        self,
+        callback: Callable[[ApplicationSettings], None],
+    ) -> None:
+        """注册配置热更新提交后的回调钩子（供 Codex 策略与发布目录热更挂载）。"""
+
+        with self._reload_lock:
+            if callback not in self._codex_policy_reload_callbacks:
+                self._codex_policy_reload_callbacks.append(callback)
+
+    def on_codex_policy_reloaded(
+        self,
+        new_settings: ApplicationSettings,
+    ) -> None:
+        """触发已注册的 Codex 策略/运行时配置热更新回调。"""
+
+        with self._reload_lock:
+            callbacks = list(self._codex_policy_reload_callbacks)
+        for callback in callbacks:
+            try:
+                callback(new_settings)
+            except Exception as exc:
+                self._logger.warning(
+                    "Codex 策略热更新回调执行失败，已隔离异常：callback=%s error_type=%s",
+                    getattr(callback, "__qualname__", repr(callback)),
+                    type(exc).__name__,
+                )
 
     def read_runtime_bundle(self) -> RuntimeBundle:
         """
@@ -672,6 +725,8 @@ class SharedResourceLifecycle:
         if self._codex_control_runtime is not None:
             raise RuntimeError("Codex控制运行时不能重复安装。")
         self._codex_control_runtime = runtime
+        self.register_codex_policy_reload_callback(lambda settings: runtime.reload_cli_policy(settings.runtime.codex_control))
+        self.register_codex_policy_reload_callback(lambda settings: runtime.release_catalog.reload(settings.runtime.codex_control))
 
     def get_codex_control_runtime(self) -> CodexControlRuntime:
         """读取已装配的 Codex 长期连接运行时。"""
@@ -693,7 +748,7 @@ class SharedResourceLifecycle:
         settings: ApplicationSettings,
     ) -> SettingsApplyResultPayload:
         """
-        在重载锁内应用配置并切换候选运行时资源。
+        在重载锁内按精确配置切片对比复用或重建候选资源，先原子提交再最佳努力释放退役资源。
         """
 
         current_runtime_bundle = self._runtime_bundle
@@ -704,168 +759,357 @@ class SharedResourceLifecycle:
         current_dispatcher = current_runtime_bundle.task_accessor.dispatcher
         current_outbox_publisher = current_runtime_bundle.task_accessor.outbox_publisher
         current_task_snapshot = current_runtime_bundle.task_accessor.bootstrap_snapshot
-        current_runtime_dependencies = self._build_runtime_dependency_set(
-            settings=current_settings,
-            auth_failure_throttle=self._auth_failure_throttle,
+        current_runtime_dependencies = current_runtime_bundle.runtime_dependencies
+        current_password_hasher = self._password_hasher
+        current_jwt_token_service = self._jwt_token_service
+        current_bootstrap_synchronizer = self._bootstrap_admin_synchronizer
+        current_auth_failure_throttle = self._auth_failure_throttle
+        current_auth_accessor = self._auth_accessor
+        current_logging_accessor = self._logging_accessor
+        current_validator = self._outbound_url_safety_validator
+        current_states = self._runtime_states.copy()
+        current_health = self.read_health_snapshot()
+
+        request_execution_changed = (
+            current_http_resources is None
+            or current_settings.runtime.web.request_execution
+            != settings.runtime.web.request_execution
+        )
+        outbound_http_changed = (
+            current_http_resources is None
+            or current_settings.runtime.web.outbound_http_client
+            != settings.runtime.web.outbound_http_client
+        )
+        outbound_url_safety_changed = (
+            current_settings.runtime.security.detail.protection.outbound_url_safety
+            != settings.runtime.security.detail.protection.outbound_url_safety
+        )
+        auth_changed = current_settings.runtime.auth != settings.runtime.auth
+        message_changed = (
+            current_message_bus is None
+            or current_settings.runtime.message != settings.runtime.message
+        )
+        task_registrations_changed = (
+            current_settings.modules.task.registrations != settings.modules.task.registrations
+        )
+        task_changed = (
+            message_changed
+            or task_registrations_changed
+            or current_dispatcher is None
+            or current_outbox_publisher is None
+            or current_settings.runtime.task != settings.runtime.task
         )
 
-        candidate_http_resources = self._http_resource_manager.build_resource_set(settings)
-        candidate_registration_registry = TaskRegistrationRegistry(
-            registrations=settings.modules.task.registrations
+        identity = identify_settings(settings)
+        operation = self._build_settings_apply_operation(
+            settings=settings, candidate_version=identity.candidate_version
         )
-        for binding in self._worker_supervisor.list_bindings():
-            if not candidate_registration_registry.is_declared_job_kind(binding.job_kind):
-                continue
-            candidate_registration_registry.register_binding(binding)
-        candidate_runtime_dependencies = self._build_runtime_dependency_set(
-            settings=settings,
-            auth_failure_throttle=(
-                AuthFailureThrottle(
-                    cache_service=self._cache_service,
-                    settings=settings.runtime.auth,
-                )
-                if self._cache_service is not None
-                else None
-            ),
-        )
-        candidate_message_bus = self._runtime_resource_bootstrapper.build_task_message_transport(
-            settings
-        )
-        candidate_task_runtime = self._build_task_runtime_set(
-            settings=settings,
-            message_bus=candidate_message_bus,
-            registration_registry=candidate_registration_registry,
-        )
-        operation = self._build_settings_apply_operation(settings=settings)
         retired_resources: list[RetiredRuntimeResources] = []
 
-        def commit_action() -> None:
-            retired_resources.append(
-                RetiredRuntimeResources(
-                    http_resources=current_http_resources,
-                    outbox_publisher=current_outbox_publisher,
-                    dispatcher=current_dispatcher,
-                    message_bus=current_message_bus,
-                )
-            )
-            self._runtime_generation += 1
-            self._settings_holder.current_settings = settings
-            self._publish_health_snapshot(ready=self.is_ready())
-            next_http_accessor = HttpRuntimeAccessor(resource_set=candidate_http_resources)
-            next_task_accessor = TaskRuntimeAccessor(
-                registration_registry=candidate_registration_registry,
-                message_bus=candidate_task_runtime.message_bus,
-                dispatcher=candidate_task_runtime.runtime_assembly.dispatcher,
-                outbox_publisher=(candidate_task_runtime.runtime_assembly.outbox_publisher),
-                bootstrap_snapshot=candidate_task_runtime.runtime_assembly.bootstrap_snapshot,
-            )
-            self._http_runtime_accessor = next_http_accessor
-            self._task_runtime_accessor = next_task_accessor
-            self._message_resource_owner.attach(candidate_task_runtime.message_bus)
-            self._password_hasher = candidate_runtime_dependencies.password_hasher
-            self._jwt_token_service = candidate_runtime_dependencies.jwt_token_service
-            self._bootstrap_admin_synchronizer = (
-                candidate_runtime_dependencies.bootstrap_admin_synchronizer
-            )
-            self._auth_failure_throttle = candidate_runtime_dependencies.auth_failure_throttle
-            self._runtime_bundle = RuntimeBundle(
-                settings=settings,
-                http_accessor=next_http_accessor,
-                task_accessor=next_task_accessor,
-                runtime_dependencies=candidate_runtime_dependencies,
-                capacity_policy=self._capacity_policy_resolver.resolve(settings),
-                generation=self._runtime_generation,
-            )
-            self._refresh_accessors()
-            self._logger_factory.update_level(
-                self._logger,
-                settings.runtime.logging.level.value,
-            )
-            self._apply_http_runtime_states(candidate_http_resources)
-            if self._outbound_url_safety_validator is not None:
-                self._outbound_url_safety_validator = OutboundUrlSafetyValidator(
-                    policy=settings.runtime.security.detail.protection.outbound_url_safety,
-                    digest_service=self.get_sensitive_digest_service(),
-                )
-                self._install_outbound_url_safety_hooks(
-                    validator=self._outbound_url_safety_validator,
-                    security_event_builder=self.get_security_event_builder(),
-                )
-            self._runtime_resource_bootstrapper.apply_message_runtime_state(
-                mount=self,
-                settings=settings,
-            )
-            self._runtime_states[RESOURCE_TASK] = self._build_state(
-                RESOURCE_TASK,
-                RuntimeResourceStatus.READY,
-                TASK_RESOURCE_READY_DETAIL,
-            )
-            self._emit_resource_lifecycle_log(
-                resource_name=RESOURCE_TASK,
-                lifecycle_action=ResourceLifecycleAction.RELOAD,
-                resource_status=RuntimeResourceStatus.READY,
-                detail_text=None,
-            )
-            self.refresh_runtime_saturation()
-            if self._log_buffer_dispatcher is not None:
-                self._flush_logs(reason=LogWriteReason.MANUAL)
+        with ExitStack() as candidate_cleanup_stack:
+            try:
+                if (
+                    current_http_resources is not None
+                    and not request_execution_changed
+                    and not outbound_http_changed
+                ):
+                    candidate_http_resources = current_http_resources
+                else:
+                    if outbound_http_changed or current_http_resources is None:
+                        (
+                            next_http_client,
+                            next_async_http_client,
+                            next_http_state,
+                            next_async_http_state,
+                        ) = self._http_resource_manager.build_outbound_http_clients(settings)
+                        candidate_cleanup_stack.callback(
+                            self._http_resource_manager.close_outbound_http_clients,
+                            http_client=next_http_client,
+                            async_http_client=next_async_http_client,
+                        )
+                    else:
+                        next_http_client = current_http_resources.http_client
+                        next_async_http_client = current_http_resources.async_http_client
+                        next_http_state = current_http_resources.http_state
+                        next_async_http_state = current_http_resources.async_http_state
 
-        def rollback_action() -> list[str]:
-            candidate_task_runtime.runtime_assembly.outbox_publisher.shutdown()
-            candidate_task_runtime.runtime_assembly.dispatcher.shutdown()
-            self.close_message_bus(candidate_task_runtime.message_bus)
-            self._http_resource_manager.close_resource_set(candidate_http_resources)
-            self._settings_holder.current_settings = current_settings
-            self._publish_health_snapshot(ready=self.is_ready())
-            self._http_runtime_accessor = HttpRuntimeAccessor(resource_set=current_http_resources)
-            self._task_runtime_accessor = TaskRuntimeAccessor(
-                registration_registry=current_registration_registry,
-                message_bus=current_message_bus,
-                dispatcher=current_dispatcher,
-                outbox_publisher=current_outbox_publisher,
-                bootstrap_snapshot=current_task_snapshot,
-            )
-            if current_message_bus is not None:
-                self._message_resource_owner.attach(current_message_bus)
-            self._password_hasher = current_runtime_dependencies.password_hasher
-            self._jwt_token_service = current_runtime_dependencies.jwt_token_service
-            self._bootstrap_admin_synchronizer = (
-                current_runtime_dependencies.bootstrap_admin_synchronizer
-            )
-            self._auth_failure_throttle = current_runtime_dependencies.auth_failure_throttle
-            self._runtime_bundle = current_runtime_bundle
-            self._refresh_accessors()
-            self._logger_factory.update_level(
-                self._logger,
-                current_settings.runtime.logging.level.value,
-            )
-            if current_http_resources is not None:
-                self._apply_http_runtime_states(current_http_resources)
-            self._runtime_resource_bootstrapper.apply_message_runtime_state(
-                mount=self,
-                settings=current_settings,
-            )
-            if current_task_snapshot is not None:
+                    if request_execution_changed or current_http_resources is None:
+                        next_request_execution_bridge = (
+                            self._http_resource_manager.build_request_execution_bridge(settings)
+                        )
+                        candidate_cleanup_stack.callback(
+                            self._http_resource_manager.close_request_execution_bridge,
+                            next_request_execution_bridge,
+                        )
+                    else:
+                        next_request_execution_bridge = (
+                            current_http_resources.request_execution_bridge
+                        )
+
+                    candidate_http_resources = SharedHttpResourceSet(
+                        http_client=next_http_client,
+                        async_http_client=next_async_http_client,
+                        request_execution_bridge=next_request_execution_bridge,
+                        http_state=next_http_state,
+                        async_http_state=next_async_http_state,
+                    )
+
+                if auth_changed:
+                    candidate_runtime_dependencies = self._build_runtime_dependency_set(
+                        settings=settings,
+                        auth_failure_throttle=(
+                            AuthFailureThrottle(
+                                cache_service=self._cache_service,
+                                settings=settings.runtime.auth,
+                            )
+                            if self._cache_service is not None
+                            else None
+                        ),
+                    )
+                else:
+                    candidate_runtime_dependencies = current_runtime_dependencies
+
+                if message_changed or current_message_bus is None:
+                    candidate_message_bus = (
+                        self._runtime_resource_bootstrapper.build_task_message_transport(settings)
+                    )
+                    candidate_cleanup_stack.callback(self.close_message_bus, candidate_message_bus)
+                else:
+                    candidate_message_bus = current_message_bus
+
+                if task_changed:
+                    if task_registrations_changed:
+                        candidate_registration_registry = TaskRegistrationRegistry(
+                            registrations=settings.modules.task.registrations
+                        )
+                        for binding in self._worker_supervisor.list_bindings():
+                            if not candidate_registration_registry.is_declared_job_kind(
+                                binding.job_kind
+                            ):
+                                continue
+                            candidate_registration_registry.register_binding(binding)
+                    else:
+                        candidate_registration_registry = current_registration_registry
+
+                    candidate_task_runtime = self._build_task_runtime_set(
+                        settings=settings,
+                        message_bus=candidate_message_bus,
+                        registration_registry=candidate_registration_registry,
+                    )
+                    candidate_dispatcher = candidate_task_runtime.runtime_assembly.dispatcher
+                    candidate_outbox_publisher = (
+                        candidate_task_runtime.runtime_assembly.outbox_publisher
+                    )
+                    candidate_task_snapshot = (
+                        candidate_task_runtime.runtime_assembly.bootstrap_snapshot
+                    )
+                    candidate_cleanup_stack.callback(candidate_dispatcher.shutdown)
+                    candidate_cleanup_stack.callback(candidate_outbox_publisher.shutdown)
+                else:
+                    if (
+                        current_dispatcher is None
+                        or current_outbox_publisher is None
+                        or current_task_snapshot is None
+                    ):
+                        raise RuntimeError("当前任务运行时未初始化，无法复用任务切片。")
+                    candidate_registration_registry = current_registration_registry
+                    candidate_dispatcher = current_dispatcher
+                    candidate_outbox_publisher = current_outbox_publisher
+                    candidate_task_snapshot = current_task_snapshot
+            except Exception as exc:
+                failure_result = SettingsApplyResultPayload(
+                    success=False,
+                    rolled_back=True,
+                    active_snapshot_id=None,
+                    restored_resources=[
+                        RESOURCE_HTTP_CLIENT,
+                        RESOURCE_ASYNC_HTTP_CLIENT,
+                        RESOURCE_TASK,
+                    ],
+                    failure_reason=str(exc),
+                )
+                if failure_result.failure_reason:
+                    self.emit_security_event(
+                        self.get_security_event_builder().build_config_security_rejected_event(
+                            reason_code=failure_result.failure_reason,
+                        )
+                    )
+                return failure_result
+
+            def commit_action() -> None:
+                retired_entry = RetiredRuntimeResources(
+                    request_execution_bridge=(
+                        current_http_resources.request_execution_bridge
+                        if current_http_resources is not None and request_execution_changed
+                        else None
+                    ),
+                    http_client=(
+                        current_http_resources.http_client
+                        if current_http_resources is not None and outbound_http_changed
+                        else None
+                    ),
+                    async_http_client=(
+                        current_http_resources.async_http_client
+                        if current_http_resources is not None and outbound_http_changed
+                        else None
+                    ),
+                    outbox_publisher=(
+                        current_outbox_publisher
+                        if task_changed and current_outbox_publisher is not None
+                        else None
+                    ),
+                    dispatcher=(
+                        current_dispatcher
+                        if task_changed and current_dispatcher is not None
+                        else None
+                    ),
+                    message_bus=(
+                        current_message_bus
+                        if message_changed and current_message_bus is not None
+                        else None
+                    ),
+                )
+                self._runtime_generation += 1
+                self._settings_holder.current_settings = settings
+                next_http_accessor = HttpRuntimeAccessor(resource_set=candidate_http_resources)
+                next_task_accessor = TaskRuntimeAccessor(
+                    registration_registry=candidate_registration_registry,
+                    message_bus=candidate_message_bus,
+                    dispatcher=candidate_dispatcher,
+                    outbox_publisher=candidate_outbox_publisher,
+                    bootstrap_snapshot=candidate_task_snapshot,
+                )
+                self._http_runtime_accessor = next_http_accessor
+                self._task_runtime_accessor = next_task_accessor
+                if message_changed:
+                    self._message_resource_owner.attach(candidate_message_bus)
+                if auth_changed:
+                    self._password_hasher = candidate_runtime_dependencies.password_hasher
+                    self._jwt_token_service = candidate_runtime_dependencies.jwt_token_service
+                    self._bootstrap_admin_synchronizer = (
+                        candidate_runtime_dependencies.bootstrap_admin_synchronizer
+                    )
+                    self._auth_failure_throttle = (
+                        candidate_runtime_dependencies.auth_failure_throttle
+                    )
+                next_codex_accessor = (
+                    CodexRuntimeAccessor(settings=settings.runtime.codex_control)
+                    if current_runtime_bundle.codex_accessor is not None
+                    else None
+                )
+                self._runtime_bundle = RuntimeBundle(
+                    settings=settings,
+                    http_accessor=next_http_accessor,
+                    task_accessor=next_task_accessor,
+                    runtime_dependencies=candidate_runtime_dependencies,
+                    capacity_policy=self._capacity_policy_resolver.resolve(settings),
+                    generation=self._runtime_generation,
+                    codex_accessor=next_codex_accessor,
+                )
+                self._refresh_accessors()
+                self._logger_factory.update_level(
+                    self._logger,
+                    settings.runtime.logging.level.value,
+                )
+                self._apply_http_runtime_states(candidate_http_resources)
+                if self._outbound_url_safety_validator is not None and (
+                    outbound_http_changed or outbound_url_safety_changed
+                ):
+                    self._outbound_url_safety_validator = OutboundUrlSafetyValidator(
+                        policy=settings.runtime.security.detail.protection.outbound_url_safety,
+                        digest_service=self.get_sensitive_digest_service(),
+                    )
+                    self._install_outbound_url_safety_hooks(
+                        validator=self._outbound_url_safety_validator,
+                        security_event_builder=self.get_security_event_builder(),
+                    )
+                if message_changed:
+                    self._runtime_resource_bootstrapper.apply_message_runtime_state(
+                        mount=self,
+                        settings=settings,
+                    )
                 self._runtime_states[RESOURCE_TASK] = self._build_state(
                     RESOURCE_TASK,
                     RuntimeResourceStatus.READY,
                     TASK_RESOURCE_READY_DETAIL,
                 )
-            return [
-                RESOURCE_HTTP_CLIENT,
-                RESOURCE_ASYNC_HTTP_CLIENT,
-                RESOURCE_TASK,
-            ]
+                self._publish_health_snapshot(ready=current_health.ready)
+                retired_resources.append(retired_entry)
+                if self._snapshot_store is not None:
+                    self._snapshot_store.save(
+                        SettingsSnapshot(
+                            version_id=identity.candidate_version,
+                            digest=identity.full_digest,
+                            settings=settings,
+                        )
+                    )
 
-        transaction = SettingsApplyTransaction(
-            operation=operation,
-            active_snapshot_id=operation.header.candidate_version,
-            commit_action=commit_action,
-            rollback_action=rollback_action,
-        )
-        result = transaction.execute()
+            def rollback_action() -> list[str]:
+                # 先恢复已发布对象的身份，再由外层 ExitStack 逆序清理候选。
+                self._runtime_generation = current_runtime_bundle.generation
+                self._settings_holder.current_settings = current_settings
+                self._health_snapshot = current_health
+                self._http_runtime_accessor = current_runtime_bundle.http_accessor
+                self._task_runtime_accessor = current_runtime_bundle.task_accessor
+                if message_changed:
+                    if current_message_bus is None:
+                        self._message_resource_owner.detach()
+                    else:
+                        self._message_resource_owner.attach(current_message_bus)
+                self._password_hasher = current_password_hasher
+                self._jwt_token_service = current_jwt_token_service
+                self._bootstrap_admin_synchronizer = current_bootstrap_synchronizer
+                self._auth_failure_throttle = current_auth_failure_throttle
+                self._runtime_bundle = current_runtime_bundle
+                self._auth_accessor = current_auth_accessor
+                self._logging_accessor = current_logging_accessor
+                self._runtime_states.update(current_states)
+                self._outbound_url_safety_validator = current_validator
+                if (
+                    current_validator is not None
+                    and outbound_url_safety_changed
+                    and not outbound_http_changed
+                ):
+                    self._install_outbound_url_safety_hooks(
+                        validator=current_validator,
+                        security_event_builder=self.get_security_event_builder(),
+                    )
+                self._logger_factory.update_level(
+                    self._logger,
+                    current_settings.runtime.logging.level.value,
+                )
+                return [
+                    RESOURCE_HTTP_CLIENT,
+                    RESOURCE_ASYNC_HTTP_CLIENT,
+                    RESOURCE_TASK,
+                ]
+
+            transaction = SettingsApplyTransaction(
+                operation=operation,
+                active_snapshot_id=operation.header.candidate_version,
+                commit_action=commit_action,
+                rollback_action=rollback_action,
+            )
+            result = transaction.execute()
+            if result.success:
+                candidate_cleanup_stack.pop_all()
+
         if result.success:
+            self.on_codex_policy_reloaded(settings)
             self._release_retired_runtime_resources(retired_resources)
+            try:
+                self.refresh_runtime_saturation()
+                self._emit_resource_lifecycle_log(
+                    resource_name=RESOURCE_TASK,
+                    lifecycle_action=ResourceLifecycleAction.RELOAD,
+                    resource_status=RuntimeResourceStatus.READY,
+                    detail_text=None,
+                )
+                self._flush_logs(reason=LogWriteReason.MANUAL)
+            except Exception as exc:
+                self._logger.warning(
+                    "热更新已提交，刷新监控或日志失败：error_type=%s", type(exc).__name__
+                )
         if not result.success and result.failure_reason is not None:
             self.emit_security_event(
                 self.get_security_event_builder().build_config_security_rejected_event(
@@ -879,7 +1123,7 @@ class SharedResourceLifecycle:
         retired_resources: list[RetiredRuntimeResources],
     ) -> None:
         """
-        在运行时包切换成功后延迟释放旧资源。
+        在运行时包与配置快照提交成功后最佳努力释放真正退役的旧资源。
 
         :param retired_resources: 待释放旧资源集合。
         :type retired_resources: list[RetiredRuntimeResources]
@@ -889,13 +1133,60 @@ class SharedResourceLifecycle:
 
         for retired_resource in retired_resources:
             if retired_resource.http_resources is not None:
-                self._http_resource_manager.close_resource_set(retired_resource.http_resources)
+                self._close_retired_step(
+                    resource_name=RESOURCE_HTTP_CLIENT,
+                    action=partial(
+                        self._http_resource_manager.close_resource_set,
+                        retired_resource.http_resources,
+                    ),
+                )
+            if retired_resource.request_execution_bridge is not None:
+                self._close_retired_step(
+                    resource_name="request_execution_bridge",
+                    action=retired_resource.request_execution_bridge.close,
+                )
+            if retired_resource.async_http_client is not None:
+                self._close_retired_step(
+                    resource_name=RESOURCE_ASYNC_HTTP_CLIENT,
+                    action=retired_resource.async_http_client.close_sync,
+                )
+            if retired_resource.http_client is not None:
+                self._close_retired_step(
+                    resource_name=RESOURCE_HTTP_CLIENT,
+                    action=retired_resource.http_client.close,
+                )
             if retired_resource.outbox_publisher is not None:
-                retired_resource.outbox_publisher.shutdown()
+                self._close_retired_step(
+                    resource_name="task_outbox_publisher",
+                    action=retired_resource.outbox_publisher.shutdown,
+                )
             if retired_resource.dispatcher is not None:
-                retired_resource.dispatcher.shutdown()
+                self._close_retired_step(
+                    resource_name=RESOURCE_TASK,
+                    action=retired_resource.dispatcher.shutdown,
+                )
             if retired_resource.message_bus is not None:
-                self.close_message_bus(retired_resource.message_bus)
+                self._close_retired_step(
+                    resource_name=RESOURCE_TASK_MESSAGE_TRANSPORT,
+                    action=partial(self.close_message_bus, retired_resource.message_bus),
+                )
+
+    def _close_retired_step(
+        self,
+        *,
+        resource_name: str,
+        action: Callable[[], None],
+    ) -> None:
+        """单独隔离单个退役资源关闭异常，绝不推翻已提交的新运行态。"""
+
+        try:
+            action()
+        except Exception as exc:
+            self._logger.warning(
+                "退役运行时资源关闭失败，已忽略以保持新配置生效：resource=%s error_type=%s",
+                resource_name,
+                type(exc).__name__,
+            )
 
     def install_metrics_registry(self, metrics_registry: PrometheusMetricsRegistry) -> None:
         """
@@ -1827,7 +2118,10 @@ class SharedResourceLifecycle:
         """
 
         password_hasher = self._build_password_hasher(settings)
-        jwt_token_service = self._build_jwt_token_service(settings)
+        jwt_token_service = self._build_jwt_token_service(
+            settings,
+            key_management_service=self._key_management_service,
+        )
         return RuntimeDependencySet(
             password_hasher=password_hasher,
             jwt_token_service=jwt_token_service,
@@ -1864,6 +2158,7 @@ class SharedResourceLifecycle:
         self,
         *,
         settings: ApplicationSettings,
+        candidate_version: str,
     ) -> SettingsApplyOperationEnvelope:
         """
         构建配置应用操作信封。
@@ -1883,12 +2178,11 @@ class SharedResourceLifecycle:
                 binding.job_kind for binding in self._worker_supervisor.list_bindings()
             ],
         )
-        identity = identify_settings(settings)
         return SettingsApplyOperationEnvelope(
             header=SettingsApplyOperationHeader(
                 operation_name=SETTINGS_APPLY_OPERATION_NAME,
                 target_resource=SETTINGS_APPLY_TARGET_RESOURCE,
-                candidate_version=identity.candidate_version,
+                candidate_version=candidate_version,
             ),
             detail=(
                 HttpResourceSwitchDetail(

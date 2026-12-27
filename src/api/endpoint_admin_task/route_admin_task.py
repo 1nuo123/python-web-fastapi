@@ -27,12 +27,7 @@ from src.api.endpoint_admin_task.contract_admin_task import (
     AdminTaskRuntimeEnvelope,
     AdminTaskRuntimePayload,
 )
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.application.admin.dispatch_admin_task_usecase import (
     AdminTaskDispatchCommand,
 )
@@ -375,19 +370,12 @@ class AdminTaskBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.ADMIN_TASK.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供管理员任务管理模块信封。
-
-        :returns: Web 模块提供者信封。
-        :rtype: WebBundleProviderEnvelope
+        提供管理员任务管理模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=AdminTaskRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=AdminTaskRouteCatalog().router,
         )

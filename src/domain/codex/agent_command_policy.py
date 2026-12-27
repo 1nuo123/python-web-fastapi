@@ -11,6 +11,8 @@ from typing import Final, Literal, Protocol, cast
 
 from pydantic import JsonValue
 
+from src.core.codex_contract.product_command_contract import CodexProductCommandCatalog
+
 
 class AgentWorkspaceResolverPort(Protocol):
     """Agent 命令策略使用的本地工作区解析边界。"""
@@ -19,36 +21,14 @@ class AgentWorkspaceResolverPort(Protocol):
 
 
 AGENT_COMMAND_METHODS: Final = {
-    "thread.list": "thread/list",
-    "thread.read": "thread/read",
-    "thread.start": "thread/start",
-    "thread.resume": "thread/resume",
-    "thread.name_set": "thread/name/set",
-    "thread.archive": "thread/archive",
-    "thread.unarchive": "thread/unarchive",
-    "thread.compact": "thread/compact/start",
-    "turn.start": "turn/start",
-    "turn.steer": "turn/steer",
-    "turn.interrupt": "turn/interrupt",
+    policy.command.value: policy.app_server_method.value
+    for policy in CodexProductCommandCatalog().build()
+    if policy.app_server_method is not None
 }
 WRITE_COMMAND_TYPES: Final = frozenset(
     {"thread.start", "thread.resume", "turn.start", "turn.steer"}
 )
-WORKSPACE_COMMAND_TYPES: Final = frozenset(
-    {
-        "thread.list",
-        "thread.read",
-        "thread.start",
-        "thread.resume",
-        "thread.name_set",
-        "thread.archive",
-        "thread.unarchive",
-        "thread.compact",
-        "turn.start",
-        "turn.steer",
-        "turn.interrupt",
-    }
-)
+WORKSPACE_COMMAND_TYPES: Final = frozenset(AGENT_COMMAND_METHODS)
 CWD_INJECT_COMMAND_TYPES: Final = frozenset(
     {"thread.list", "thread.start", "thread.resume", "turn.start"}
 )

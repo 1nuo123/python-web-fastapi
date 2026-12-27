@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from src.core.codex_contract.agent_release_manifest_contract import AGENT_EXECUTABLE_FILE_NAME
 from src.infrastructure.artifact_release.signed_activation import (
     ACTIVE_VERSION_FILE_NAME,
     load_active_artifact_version,
 )
 
-AGENT_SOURCE_VERSION = "0.2.0"
-AGENT_EXECUTABLE_FILE_NAME = "codex-remote-agent.exe"
+AGENT_SOURCE_VERSION = "0.3.0"
 
 
 class AgentRuntimeVersionResolver:
@@ -24,9 +24,9 @@ class AgentRuntimeVersionResolver:
         """返回当前进程真实版本；MSI 内置版本回退到 bootstrap。"""
 
         active_file = self._releases_root / ACTIVE_VERSION_FILE_NAME
-        if not active_file.is_file():
+        if not executable_path.resolve().is_relative_to(self._releases_root):
             return installed_version
-        active = load_active_artifact_version(active_file)
+        active = load_active_artifact_version(active_file).current
         active_path = active.path.resolve(strict=True)
         if (
             active_path.name.lower() != AGENT_EXECUTABLE_FILE_NAME
@@ -39,4 +39,4 @@ class AgentRuntimeVersionResolver:
             if digest != active.digest_sha256:
                 raise PermissionError("Agent激活版本摘要与活动记录不一致。")
             return active.version
-        return installed_version
+        raise PermissionError("当前进程与已激活版本不符。")

@@ -12,33 +12,47 @@ on:
       public_origin:
         description: Public HTTPS origin for API, WSS, device verification, and website
         required: true
-      release_repository:
-        description: Public repository that stores the MSI and TUF repository
+      channel:
+        type: choice
+        options: [internal, production]
+        default: internal
+      enable_updates:
+        type: boolean
+        default: false
+      paused:
+        description: Publish a signed stop notice for this version
+        type: boolean
+        default: false
+      forced:
+        description: Require an increased minimum security version
+        type: boolean
+        default: false
+      minimum_launcher_version:
+        default: "0.2.0"
         required: true
-        default: "1nuo123/codex-remote-agent-releases"
-      release_repository_branch:
-        description: Public release repository branch
-        required: true
-        default: "master"
-      release_base_url:
-        description: Exact public HTTPS base URL used by TUF and release manifests
-        required: true
-        default: "https://raw.githubusercontent.com/1nuo123/codex-remote-agent-releases/master"
+      resume_run_id:
+        description: Reuse the packaged installer from a previous interrupted publication
+        required: false
+
+concurrency:
+  group: codex-agent-publish
+  cancel-in-progress: false
 
 permissions:
   actions: read
   contents: read
-  id-token: write
 
 jobs:
   verify-package-and-publish:
     runs-on: windows-2025
+    environment: codex-agent-publish
     steps:
       - name: Resolve the signed build source revision
         id: signed-build-run
         uses: actions/github-script@v7
         env:
           SIGNED_BUILD_RUN_ID: ${{ inputs.signed_build_run_id }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         with:
           script: |
             const runId = Number(process.env.SIGNED_BUILD_RUN_ID);
@@ -51,7 +65,7 @@ jobs:
               repo: context.repo.repo,
               run_id: runId,
             });
-            if (run.data.conclusion !== "success") {
+            if (run.data.conclusion !== "success" || run.data.path !== ".github/workflows/codex-agent-release.yml") {
               core.setFailed("The selected signed build did not complete successfully.");
               return;
             }
@@ -63,6 +77,22 @@ jobs:
             if (run.data.head_repository?.full_name !== expectedRepository) {
               core.setFailed("The signed build came from a different repository.");
               return;
+            }
+            if (process.env.RESUME_RUN_ID) {
+              const resumeId = Number(process.env.RESUME_RUN_ID);
+              if (!Number.isSafeInteger(resumeId) || resumeId <= 0) {
+                core.setFailed("Invalid publication run ID.");
+                return;
+              }
+              const { data: prior } = await github.rest.actions.getWorkflowRun({
+                ...context.repo, run_id: resumeId,
+              });
+              if (prior.path !== ".github/workflows/codex-agent-publish.yml" ||
+                  prior.event !== "workflow_dispatch" ||
+                  prior.head_repository?.full_name !== expectedRepository) {
+                core.setFailed("The package must come from a manual publication in this repository.");
+                return;
+              }
             }
             core.setOutput("head_sha", run.data.head_sha);
       - uses: actions/checkout@v5
@@ -80,158 +110,65 @@ jobs:
           path: dist/signed-build
           github-token: ${{ github.token }}
           run-id: ${{ inputs.signed_build_run_id }}
-      - name: Materialize offline trust material
+      - name: Check build provenance
         shell: pwsh
         env:
-          TUF_TRUSTED_ROOT_BASE64: ${{ secrets.TUF_TRUSTED_ROOT_BASE64 }}
-          TUF_SIGNED_METADATA_ZIP_BASE64: ${{ secrets.TUF_SIGNED_METADATA_ZIP_BASE64 }}
+          EXPECTED_SHA: ${{ steps.signed-build-run.outputs.head_sha }}
+          VERSION: ${{ inputs.version }}
         run: |
-          if (-not $env:TUF_TRUSTED_ROOT_BASE64) { throw "Missing offline-signed TUF trusted root." }
-          if (-not $env:TUF_SIGNED_METADATA_ZIP_BASE64) { throw "Missing TUF metadata signed for this build." }
-          New-Item -ItemType Directory -Force dist/trust,dist/metadata | Out-Null
-          [IO.File]::WriteAllBytes("dist/trust/root.json", [Convert]::FromBase64String($env:TUF_TRUSTED_ROOT_BASE64))
-          [IO.File]::WriteAllBytes("dist/tuf-metadata.zip", [Convert]::FromBase64String($env:TUF_SIGNED_METADATA_ZIP_BASE64))
-          Expand-Archive -LiteralPath dist/tuf-metadata.zip -DestinationPath dist/metadata -Force
-          Remove-Item -LiteralPath dist/tuf-metadata.zip
-      - name: Verify TUF signatures and exact signed target
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_REVISION: ${{ steps.signed-build-run.outputs.head_sha }}
-          RELEASE_BASE_URL: ${{ inputs.release_base_url }}
-        run: |
-          uv run python -m src.cli.verify_codex_agent_tuf_metadata `
-            --trusted-root dist/trust/root.json `
-            --metadata-directory dist/metadata `
-            --target-file dist/signed-build/codex-remote-agent.exe `
-            --version "$env:RELEASE_VERSION" `
-            --release-manifest dist/signed-build/codex-agent-release.json `
-            --build-record dist/signed-build/release-build.json `
-            --expected-source-repository "$env:SOURCE_REPOSITORY" `
-            --expected-source-revision "$env:SOURCE_REVISION" `
-            --expected-release-base-url "$env:RELEASE_BASE_URL"
-      - name: Install pinned WiX Toolset
-        shell: pwsh
-        run: dotnet tool install wix --tool-path .tools --version 6.0.2
-      - name: Stage production installer payload
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          PUBLIC_ORIGIN: ${{ inputs.public_origin }}
-        run: |
-          New-Item -ItemType Directory -Force dist/installer-payload | Out-Null
-          Copy-Item -LiteralPath dist/signed-build/codex-remote-agent.exe -Destination dist/installer-payload/codex-remote-agent.exe
-          Copy-Item packaging/windows/scripts/register_task_scheduler.ps1,packaging/windows/scripts/unregister_task_scheduler.ps1,packaging/windows/scripts/purge_agent_state.ps1 dist/installer-payload/
-          Copy-Item -LiteralPath dist/trust/root.json -Destination dist/installer-payload/root.json
-          $buildRecord = Get-Content -Raw -Encoding UTF8 dist/signed-build/release-build.json | ConvertFrom-Json
-          $repositoryHost = ([Uri]$buildRecord.cdn_base_url).DnsSafeHost.ToLowerInvariant()
-          uv run python -m src.cli.build_codex_agent_bootstrap `
-            --output dist/installer-payload/agent-bootstrap.toml `
-            --public-origin "$env:PUBLIC_ORIGIN" `
-            --agent-version "$env:RELEASE_VERSION" `
-            --release-repository-url "$($buildRecord.cdn_base_url)" `
-            --repository-host "$repositoryHost" `
-            --authenticode-signer-sha256 "$($buildRecord.authenticode_signer_sha256)" `
-            --trusted-root-file-name root.json `
-            --minimum-security-version "$($buildRecord.minimum_security_version)" `
-            --enable-release
-      - name: Build per-user MSI
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          New-Item -ItemType Directory -Force dist/publish | Out-Null
-          uv run python -m src.cli.build_codex_agent_installer_identity `
-            --version "$env:RELEASE_VERSION" `
-            --deployment-profile production `
-            --output dist/windows-installer-identity.json
-          $identity = Get-Content -Raw -Encoding UTF8 dist/windows-installer-identity.json | ConvertFrom-Json
-          .tools/wix.exe build packaging/windows/wix/Product.wxs `
-            -arch x64 `
-            -d AgentSource="$env:GITHUB_WORKSPACE/dist/installer-payload" `
-            -d ProductVersion="$env:RELEASE_VERSION" `
-            -d ProductCode="$($identity.product_code)" `
-            -d UpgradeCode="$($identity.upgrade_code)" `
-            -d DeploymentProfile=production `
-            -d IncludeTrustedRoot=1 `
-            -o dist/publish/CodexRemoteAgent.msi
-      - uses: azure/login@v2
+          $build = Get-Content dist/signed-build/release-build.json -Raw | ConvertFrom-Json
+          if ($build.source_revision -ne $env:EXPECTED_SHA -or $build.version -ne $env:VERSION -or $build.source_repository -ne $env:GITHUB_REPOSITORY) { throw "Build provenance mismatch." }
+          if ((Get-FileHash dist/signed-build/codex-remote-agent.exe).Hash -ne $build.executable_sha256) { throw "Executable mismatch." }
+          if ($build.authenticode_signer_sha256 -and (Get-AuthenticodeSignature dist/signed-build/codex-remote-agent.exe).Status -ne "Valid") { throw "Invalid publisher signature." }
+      - name: Restore a partially published build
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - name: Sign MSI with managed certificate
-        timeout-minutes: 15
+          name: release-package-${{ inputs.version }}
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_run_id }}
+      - name: Package exact EXE with detached receipt
+        if: inputs.resume_run_id == ''
         shell: pwsh
         env:
-          AZURE_KEY_VAULT_URL: ${{ secrets.AZURE_KEY_VAULT_URL }}
-          AZURE_CERTIFICATE_NAME: ${{ secrets.AZURE_CERTIFICATE_NAME }}
-        run: packaging/windows/scripts/sign_release.ps1 -InputPath dist/publish/CodexRemoteAgent.msi
-      - name: Verify MSI uses the pinned release certificate
-        shell: pwsh
+          AGENT_SIGNING_KEY_BASE64: ${{ secrets.AGENT_SIGNING_KEY_BASE64 }}
+          KEY_ID: ${{ vars.AGENT_SIGNING_KEY_ID }}
+          RELEASE_REPO: ${{ vars.AGENT_RELEASE_REPOSITORY }}
+          ORIGIN: ${{ inputs.public_origin }}
+          CHANNEL: ${{ inputs.channel }}
+          ENABLED: ${{ inputs.enable_updates }}
         run: |
-          $buildRecord = Get-Content -Raw -Encoding UTF8 dist/signed-build/release-build.json | ConvertFrom-Json
-          $signature = Get-AuthenticodeSignature -LiteralPath dist/publish/CodexRemoteAgent.msi
-          if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) {
-            throw "The MSI does not have a valid Authenticode signature."
-          }
-          $msiSignerSha256 = $signature.SignerCertificate.GetCertHashString("SHA256").ToLowerInvariant()
-          if ($msiSignerSha256 -ne $buildRecord.authenticode_signer_sha256) {
-            throw "The MSI and Agent executable were signed by different certificates."
-          }
-      - name: Check out the public release repository
-        uses: actions/checkout@v5
-        with:
-          repository: ${{ inputs.release_repository }}
-          ref: ${{ inputs.release_repository_branch }}
-          token: ${{ secrets.CODEX_AGENT_RELEASE_REPOSITORY_TOKEN }}
-          path: dist/release-repository
-          fetch-depth: 1
-      - name: Stage and verify one atomic public release commit
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_REVISION: ${{ steps.signed-build-run.outputs.head_sha }}
-          RELEASE_BASE_URL: ${{ inputs.release_base_url }}
-        run: |
-          uv run python -m src.cli.stage_codex_agent_release_repository `
-            --repository-root dist/release-repository `
-            --trusted-root dist/trust/root.json `
-            --metadata-directory dist/metadata `
-            --signed-build-directory dist/signed-build `
-            --installer dist/publish/CodexRemoteAgent.msi `
-            --version "$env:RELEASE_VERSION" `
-            --expected-source-repository "$env:SOURCE_REPOSITORY" `
-            --expected-source-revision "$env:SOURCE_REVISION" `
-            --expected-release-base-url "$env:RELEASE_BASE_URL"
-          git -C dist/release-repository diff --check
-          if ($LASTEXITCODE -ne 0) { throw "The staged release repository failed git diff validation." }
-      - name: Publish the verified release as one Git commit
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-          SOURCE_REVISION: ${{ steps.signed-build-run.outputs.head_sha }}
-          RELEASE_BRANCH: ${{ inputs.release_repository_branch }}
-        run: |
-          git -C dist/release-repository config user.name "github-actions[bot]"
-          git -C dist/release-repository config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C dist/release-repository add --all
-          if (-not (git -C dist/release-repository status --porcelain)) {
-            throw "Release version $env:RELEASE_VERSION is already published with identical bytes."
-          }
-          git -C dist/release-repository commit `
-            -m "release: Codex Remote Agent $env:RELEASE_VERSION" `
-            -m "Source-Revision: $env:SOURCE_REVISION"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to create the atomic release commit." }
-          git -C dist/release-repository push origin "HEAD:$env:RELEASE_BRANCH"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to advance the public release repository." }
+          $build = Get-Content dist/signed-build/release-build.json -Raw | ConvertFrom-Json
+          ./scripts/codex/build_internal_production_agent_installer.ps1 -PublicOrigin $env:ORIGIN -Version $build.version -Channel $env:CHANNEL -BuiltExecutable dist/signed-build/codex-remote-agent.exe -KeyId $env:KEY_ID -ReleaseRepository $env:RELEASE_REPO -MinimumSecurityVersion $build.minimum_security_version -EnableRelease:($env:ENABLED -eq 'true')
       - uses: actions/upload-artifact@v4
+        if: inputs.resume_run_id == ''
         with:
-          name: codex-agent-published-${{ inputs.version }}
+          name: release-package-${{ inputs.version }}
           path: |
-            dist/publish/
-            dist/metadata/
-            dist/release-repository/releases/${{ inputs.version }}/
+            dist/installer-payload-internal-${{ inputs.version }}
+            dist/internal-releases/${{ inputs.version }}
           if-no-files-found: error
+          retention-days: 30
+      - name: Verify, resume draft and publish
+        shell: pwsh
+        env:
+          AGENT_SIGNING_KEY_BASE64: ${{ secrets.AGENT_SIGNING_KEY_BASE64 }}
+          KEY_ID: ${{ vars.AGENT_SIGNING_KEY_ID }}
+          RELEASE_REPO: ${{ vars.AGENT_RELEASE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.CODEX_AGENT_RELEASE_REPOSITORY_TOKEN }}
+          ORIGIN: ${{ inputs.public_origin }}
+          CHANNEL: ${{ inputs.channel }}
+          MIN_LAUNCHER: ${{ inputs.minimum_launcher_version }}
+          ENABLED: ${{ inputs.enable_updates }}
+          PAUSED: ${{ inputs.paused }}
+          FORCED: ${{ inputs.forced }}
+        run: |
+          $build = Get-Content dist/signed-build/release-build.json -Raw | ConvertFrom-Json
+          $evidence = Get-Content "dist/internal-releases/$($build.version)/build-evidence.json" -Raw | ConvertFrom-Json
+          if ($evidence.source_revision -ne $build.source_revision -or $evidence.version -ne $build.version -or
+              $evidence.public_origin -ne $env:ORIGIN -or $evidence.channel -ne $env:CHANNEL -or
+              $evidence.automatic_updates_enabled -ne ($env:ENABLED -eq 'true')) { throw "Installer provenance mismatch." }
+          $exe = "dist/installer-payload-internal-$($build.version)/codex-remote-agent.exe"
+          if ((Get-FileHash -LiteralPath $exe).Hash -ne $build.executable_sha256) { throw "Resume payload mismatch." }
+          ./scripts/codex/build_internal_production_agent_installer.ps1 -Resume -Publish -PublicOrigin $env:ORIGIN -Version $build.version -Channel $env:CHANNEL -KeyId $env:KEY_ID -ReleaseRepository $env:RELEASE_REPO -MinimumLauncherVersion $env:MIN_LAUNCHER -MinimumSecurityVersion $build.minimum_security_version -RolloutPercent $build.rollout_percent -Paused:($env:PAUSED -eq 'true') -Forced:($env:FORCED -eq 'true')

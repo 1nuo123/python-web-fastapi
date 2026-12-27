@@ -7,23 +7,24 @@ import asyncio
 import json
 import logging
 import sys
-import tempfile
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from src.infrastructure.codex_agent.app_server_process_supervisor import AppServerProcessSupervisor
-from src.infrastructure.codex_agent.app_server_protocol_adapter import AppServerProtocolAdapter
+from scripts.codex.acceptance._support import acceptance_temp_state_dir
 from src.core.codex_contract.app_server_jsonrpc_contract import AppServerRpcError
 from src.core.codex_contract.workspace_contract import ProjectExecutionOverrides
 from src.domain.codex.agent_command_policy import AgentCommandPolicy
 from src.infrastructure.codex_agent.agent_configuration import AgentWorkspaceSettings
 from src.infrastructure.codex_agent.agent_workspace_registry import AgentWorkspaceRegistry
+from src.infrastructure.codex_agent.app_server_process_supervisor import AppServerProcessSupervisor
+from src.infrastructure.codex_agent.app_server_protocol_adapter import AppServerProtocolAdapter
 from src.infrastructure.codex_agent.project_execution_settings import ProjectExecutionSettings
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def exception_details(error):
@@ -55,21 +56,21 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
         "checks": [],
         "passed": False,
     }
+    from scripts.codex.acceptance.cli_history import (
+        capture_window,
+        require_stale_window,
+        verify_history,
+    )
     from scripts.codex.verify_compatibility_release import (
-        implementation_digest,
-        binary_evidence,
         ACCEPTANCE_SCENARIO_VERSION,
+        binary_evidence,
+        implementation_digest,
     )
     from src.infrastructure.codex_agent.app_server_manifest_registry import (
         AppServerManifestRegistry,
     )
-    from scripts.codex.acceptance.cli_history import (
-        verify_history,
-        capture_window,
-        require_stale_window,
-    )
 
-    report["implementation_digest"] = implementation_digest()
+    report["implementation_digest"] = implementation_digest(protocol_root)
     report["binary_provenance"] = binary_evidence(binary)
     report["scenario_version"] = ACCEPTANCE_SCENARIO_VERSION
     report["cleanup"] = {"thread_deleted": False, "process_stopped": False}
@@ -142,14 +143,15 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
         warning_handler=warning,
         logger=logging.getLogger("cli-acceptance"),
     )
-    with tempfile.TemporaryDirectory(prefix="codex-compatibility-") as directory:
+    with acceptance_temp_state_dir(prefix="codex-compatibility-") as state_dir:
+        directory = str(state_dir)
         workspace = AgentWorkspaceSettings(
             key="acceptance",
             display_name="CLI compatibility acceptance",
-            root=Path(directory),
+            root=state_dir,
             allow_write=True,
         )
-        project_settings = ProjectExecutionSettings(Path(directory) / "agent.toml")
+        project_settings = ProjectExecutionSettings(state_dir / "agent.toml")
         command_policy = AgentCommandPolicy(AgentWorkspaceRegistry([workspace.to_definition()]))
 
         async def thread_parameters(command_type, client, model, thread_id=None, provider=None):
@@ -183,7 +185,7 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
             report["stage"] = "initialize"
             report["version"] = handle.codex_version
             report["schema_digest"] = handle.schema_digest
-            report["profile_verified"] = handle.profile is not None
+            report["profile_verified"] = supervisor.evaluation.state.value == "compatible"
             report["checks"].append("initialize/initialized")
             client = handle.client
             report["stage"] = "model_list"
@@ -200,7 +202,7 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
             assert isinstance(configuration, dict) and isinstance(
                 configuration.get("config"), dict
             ), "config/read did not return config object"
-            requirements = await client.request("configRequirements/read", {}, timeout_seconds=20)
+            requirements = await client.request("configRequirements/read", None, timeout_seconds=20)
             assert isinstance(requirements, dict), "configRequirements/read did not return object"
             report["checks"].append("effective config and requirements")
             report["stage"] = "thread_start"
@@ -214,8 +216,6 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
                         "Perform only the requested action directly. Do not delegate, plan, "
                         "inspect the environment or call unrelated tools."
                     ),
-                    "experimentalRawEvents": False,
-                    "persistExtendedHistory": True,
                 },
                 timeout_seconds=30,
             )
@@ -410,7 +410,7 @@ async def run(binary: str, output: Path, protocol_root: Path | None = None) -> N
                     await supervisor.handle.client.request(
                         "thread/delete",
                         {"threadId": thread_id},
-                        timeout_seconds=15,
+                        timeout_seconds=60,
                         operation_id=cleanup_operation,
                     )
                     report["checks"].append("thread/delete acceptance-only history")

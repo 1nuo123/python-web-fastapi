@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,11 +18,11 @@ def sha(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def write(path: Path, data: dict) -> None:
+def write(path: Path, data: dict[str, object]) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def source_files(version: str) -> dict:
+def source_files(version: str) -> dict[str, str]:
     paths = {ROOT / "pyproject.toml", ROOT / "uv.lock"}
     for folder in ("src", "packaging", "protocol", "scripts/codex"):
         paths.update(
@@ -72,8 +73,8 @@ def main() -> None:
         evidence["extracted_binary_e2e"] = result
         evidence["verified_at"] = datetime.now(UTC).isoformat()
     else:
-        if evidence_file.exists() or map_file.exists():
-            raise FileExistsError("Build provenance is immutable; do not replace an existing build")
+        bootstrap = tomllib.loads((args.payload_root / "agent-bootstrap.toml").read_text("utf-8"))
+        profile = bootstrap["release"]
         write(
             map_file,
             {"algorithm": "SHA256 of exact file bytes", "files": source_files(args.version)},
@@ -82,8 +83,8 @@ def main() -> None:
         evidence = {
             "version": args.version,
             "built_at": datetime.now(UTC).isoformat(),
-            "distribution_mode": "internal",
-            "automatic_updates_enabled": False,
+            "channel": profile["channel"],
+            "automatic_updates_enabled": profile["enabled"],
             "public_origin": args.public_origin,
             "source_revision": subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
@@ -102,7 +103,7 @@ def main() -> None:
             "limits": [
                 "No installation over the user's existing Agent",
                 "No deployed public network verification",
-                "Unsigned internal release",
+                "Application signatures do not establish Windows publisher trust",
             ],
             "publishing": {"performed": False, "owner": "user"},
         }
@@ -113,8 +114,11 @@ def main() -> None:
             name: sha(release / name)
             for name in (
                 "CodexRemoteAgent.msi",
-                "internal-release.json",
+                "release-catalog.json",
+                "codex-remote-agent.exe",
+                "codex-remote-agent.exe.sig.json",
             )
+            if (release / name).is_file()
         },
     )
 

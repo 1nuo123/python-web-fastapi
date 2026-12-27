@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid4
 
+import httpx
 from pydantic import JsonValue
 
 from src.application.codex.manage_device_authorization_usecase import (
@@ -102,6 +103,9 @@ from src.infrastructure.codex.codex_agent_event_buffer import CodexAgentEventBuf
 from src.infrastructure.codex.codex_agent_event_cursor_store import (
     CodexAgentEventCursorStore,
 )
+from src.infrastructure.codex.codex_agent_release_catalog_service import (
+    CodexAgentReleaseCatalogService,
+)
 from src.infrastructure.codex.codex_agent_revocation_signal import CodexAgentRevocationSignal
 from src.infrastructure.codex.codex_browser_event_hub import CodexBrowserEventHub
 from src.infrastructure.codex.codex_client_diagnostic_recorder import (
@@ -162,6 +166,7 @@ class CodexControlRuntime:
     """连接注册表、host actor 与设备认证的稳定运行时集合。"""
 
     settings: CodexRuntimeSettings
+    release_catalog: CodexAgentReleaseCatalogService
     instance_id: UUID
     connection_registry: CodexConnectionRegistry
     actor_registry: CodexHostActorRegistry
@@ -210,11 +215,48 @@ class CodexControlRuntime:
     _client_diagnostic_retention_task: asyncio.Task[None] | None = None
     _runtime_stop_event: asyncio.Event | None = None
 
+    _policy_loop: asyncio.AbstractEventLoop | None = None
+    _policy_refresh: asyncio.Task[None] | None = None
+
+    def reload_cli_policy(self, settings: CodexRuntimeSettings) -> None:
+        if (settings.minimum_codex_version, settings.blocked_codex_versions) == (
+            self.settings.minimum_codex_version,
+            self.settings.blocked_codex_versions,
+        ):
+            return
+        self.settings = self.settings.model_copy(
+            update={
+                "minimum_codex_version": settings.minimum_codex_version,
+                "blocked_codex_versions": settings.blocked_codex_versions,
+            }
+        )
+        if self._policy_loop and not self._policy_loop.is_closed():
+            self._policy_loop.call_soon_threadsafe(self._refresh_sessions)
+
+    def _refresh_sessions(self) -> None:
+        if self._policy_loop and (self._policy_refresh is None or self._policy_refresh.done()):
+            self._policy_refresh = asyncio.create_task(self._refresh_authorizations())
+
+    async def _refresh_authorizations(self) -> None:
+        while True:
+            policy = self.settings
+            for host_id in await self.connection_registry.list_host_ids():
+                lease = await self.connection_registry.read(host_id)
+                if lease and lease.on_policy_reload:
+                    try:
+                        await lease.on_policy_reload()
+                    except Exception:
+                        lease.close(1012, "server_restart")
+                        self.logger.exception("Codex 连接策略刷新失败。")
+            if policy is self.settings:
+                return
+
     @classmethod
     def build(
         cls,
         *,
         settings: CodexRuntimeSettings,
+        http_client_provider: Callable[[], httpx.Client],
         credential_service: CodexAgentCredentialService,
         control_port: CodexControlPort,
         atomic_state: AtomicStatePort,
@@ -314,6 +356,9 @@ class CodexControlRuntime:
         )
         return cls(
             settings=settings,
+            release_catalog=CodexAgentReleaseCatalogService(
+                settings, client_provider=http_client_provider
+            ),
             instance_id=instance_id,
             connection_registry=connection_registry,
             actor_registry=actor_registry,
@@ -477,6 +522,7 @@ class CodexControlRuntime:
 
         if self._signal_reader_task is not None:
             return
+        self._policy_loop = asyncio.get_running_loop()
         self._runtime_stop_event = asyncio.Event()
         self.outbox_runner.start()
         self._signal_reader_task = asyncio.create_task(self._run_instance_control_reader())
@@ -977,6 +1023,10 @@ class CodexControlRuntime:
     async def shutdown(self) -> None:
         """先停止新操作，再通知所有 Agent 会话关闭。"""
 
+        self._policy_loop = None
+        if self._policy_refresh:
+            await self._policy_refresh
+            self._policy_refresh = None
         await self.connection_registry.shutdown()
         if self._runtime_stop_event is not None:
             self._runtime_stop_event.set()

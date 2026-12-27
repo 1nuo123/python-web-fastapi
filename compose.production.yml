@@ -73,6 +73,8 @@ services:
     build: !reset null
     ports: !reset []
     read_only: true
+    volumes:
+      - agent_release_state:/home/app/.local/share/python-web-fastapi/agent-releases
     tmpfs:
       - /tmp:size=128m,mode=1777
     cap_drop:
@@ -140,5 +142,6 @@ services:
       TASK_WORKER_HEALTH_FILE: /tmp/task-worker-health.json
 
 volumes:
+  agent_release_state:
   redis_data:
   rabbitmq_data:

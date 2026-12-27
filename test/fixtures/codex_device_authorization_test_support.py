@@ -14,15 +14,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
 from src.api.endpoint_auth_access.contract_auth_access import BrowserTokenIssuePayload
-from src.core.codex_contract.agent_protocol_contract import (
-    CodexAgentCommand,
-    CodexAgentCommandAck,
-)
 from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentCommandAckV2Detail,
     AgentCommandV2Detail,
@@ -30,13 +25,14 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentEventBatchV2Detail,
     AgentEventDetail,
     AgentEventRecord,
+    AgentExecutionLeaseV2Detail,
     AgentHelloAckV2Detail,
     AgentHelloV2Detail,
     AgentProtocolV2Detail,
     AgentProtocolV2Envelope,
-)
-from src.core.codex_contract.app_server_schema_manifest_contract import (
-    AppServerDefaultCatalog,
+    AgentStateSnapshotV2Detail,
+    AgentThreadSnapshot,
+    AgentWorkspaceSnapshot,
 )
 from src.core.codex_contract.connection_session_contract import CodexConnectionFrame
 from src.core.codex_contract.device_authorization_contract import (
@@ -67,6 +63,7 @@ from src.core.codex_contract.device_key_contract import (
 )
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
 from src.infrastructure.codex.agent_protocol_codec import AgentProtocolCodecRegistry
+from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.persistence.orm_model.codex_host_device_key_orm_model import (
     CodexHostDeviceKeyOrmModel,
 )
@@ -100,6 +97,9 @@ class AuthorizedAgentV2Connection:
     agent_event_epoch: UUID
     connection_epoch: int
     revocation_generation: int
+    app_server_instance_id: UUID
+    execution_generation: int
+    execution_enabled: bool
 
 
 class CodexDeviceAuthorizationTestSupport:
@@ -292,15 +292,25 @@ class CodexDeviceAuthorizationTestSupport:
         envelope = ResponseEnvelope[BrowserTokenIssuePayload].model_validate(response.json())
         return envelope.data.access_token
 
-    @classmethod
-    def frame_v1(cls, message_type: str, payload: BaseModel) -> str:
-        """把强类型 v1 payload 编码为控制通道 frame。"""
+    @staticmethod
+    def activate_host(client: TestClient, device: AuthorizedAgentDevice, access_token: str) -> None:
+        """在执行命令前以设备所有者身份选定当前主机。"""
 
-        return CodexConnectionFrame(
-            message_id=str(uuid4()),
-            message_type=message_type,
-            payload=payload.model_dump(mode="json"),
-        ).model_dump_json()
+        headers = {"Authorization": f"Bearer {access_token}", "Origin": TEST_BROWSER_ORIGIN}
+        path = "/codex/active-host"
+        current = client.get(path, headers=headers)
+        current.raise_for_status()
+        selected = client.put(
+            path,
+            headers=headers,
+            json={
+                "host_id": str(device.host_id),
+                "expected_version": current.json()["data"]["version"],
+            },
+        )
+        selected.raise_for_status()
+        if selected.json()["data"]["active_host_id"] != str(device.host_id):
+            raise AssertionError("测试主机尚未取得执行资格。")
 
     @classmethod
     def connect_v2(
@@ -310,15 +320,21 @@ class CodexDeviceAuthorizationTestSupport:
     ) -> AuthorizedAgentV2Connection:
         """发送完整 v2 hello 并校验服务端确认。"""
 
+        manifest = AppServerManifestRegistry().recommended_manifest()
         event_epoch = uuid4()
+        lease_request_id = uuid4()
+        app_server_instance_id = uuid4()
         websocket.send_text(
             cls.frame_v2(
                 device=device,
                 detail=AgentHelloV2Detail(
                     agent_version="2.0.0",
-                    codex_version=FROZEN_CODEX_VERSION,
-                    app_server_schema_digest=FROZEN_APP_SERVER_SCHEMA_DIGEST,
-                    capabilities=AppServerDefaultCatalog().build_capabilities(),
+                    codex_version=manifest.header.codex_version,
+                    app_server_schema_digest=manifest.detail.json_schema_bundle_sha256,
+                    capabilities=manifest.detail.capabilities,
+                    execution_lease_supported=True,
+                    lease_request_id=lease_request_id,
+                    app_server_instance_id=str(app_server_instance_id),
                     agent_event_epoch=event_epoch,
                 ),
             )
@@ -326,13 +342,59 @@ class CodexDeviceAuthorizationTestSupport:
         envelope = cls.receive_v2_envelope(websocket)
         if not isinstance(envelope.detail, AgentHelloAckV2Detail):
             raise AssertionError("Agent v2测试连接未收到hello_ack。")
+        if envelope.header.host_id != device.host_id:
+            raise AssertionError("Agent v2 握手确认的主机身份不匹配。")
         if envelope.detail.acknowledged_event_epoch != event_epoch:
             raise AssertionError("Agent v2测试连接事件epoch未被正确确认。")
+        lease = cls.receive_v2_envelope(websocket)
+        if (
+            not isinstance(lease.detail, AgentExecutionLeaseV2Detail)
+            or lease.header.host_id != device.host_id
+            or lease.detail.request_id != lease_request_id
+        ):
+            raise AssertionError("Agent v2 执行租约与握手请求不匹配。")
         return AuthorizedAgentV2Connection(
             device=device,
             agent_event_epoch=event_epoch,
             connection_epoch=envelope.detail.connection_epoch,
             revocation_generation=envelope.detail.revocation_generation,
+            app_server_instance_id=app_server_instance_id,
+            execution_generation=lease.detail.generation,
+            execution_enabled=lease.detail.enabled,
+        )
+
+    @classmethod
+    def send_v2_snapshot(
+        cls,
+        websocket: WebSocketTestSession,
+        connection: AuthorizedAgentV2Connection,
+        *,
+        threads: tuple[AgentThreadSnapshot, ...] = (),
+    ) -> None:
+        """同步 Work 工作区与线程，并在最后一页确认当前执行代次。"""
+
+        if not connection.execution_enabled:
+            raise AssertionError("测试连接未取得执行租约。")
+        websocket.send_text(
+            cls.frame_v2(
+                device=connection.device,
+                detail=AgentStateSnapshotV2Detail(
+                    execution_generation=connection.execution_generation,
+                    app_server_instance_id=connection.app_server_instance_id,
+                    page_index=0,
+                    workspaces=(
+                        AgentWorkspaceSnapshot(
+                            workspace_key="work",
+                            display_name="Work",
+                            allow_write=True,
+                        ),
+                    ),
+                    threads=threads,
+                    pending_commands=(),
+                    pending_approvals=(),
+                    captured_at=datetime.now(UTC),
+                ),
+            )
         )
 
     @classmethod
@@ -360,10 +422,7 @@ class CodexDeviceAuthorizationTestSupport:
         """接收并校验 v2 transport frame。"""
 
         frame = CodexConnectionFrame.model_validate_json(websocket.receive_text())
-        decoded = AgentProtocolCodecRegistry().decode(frame)
-        if decoded.v2 is None:
-            raise AssertionError("Agent v2测试连接收到了非v2 frame。")
-        return decoded.v2
+        return AgentProtocolCodecRegistry().decode(frame).v2
 
     @classmethod
     def send_v2_event(
@@ -373,7 +432,7 @@ class CodexDeviceAuthorizationTestSupport:
         detail: AgentEventDetail,
         *,
         sequence: int,
-        app_server_instance_id: UUID,
+        app_server_instance_id: UUID | None = None,
     ) -> None:
         """发送单事件批次并消费累计 ACK，避免干扰后续命令。"""
 
@@ -381,7 +440,7 @@ class CodexDeviceAuthorizationTestSupport:
             agent_event_epoch=connection.agent_event_epoch,
             seq=sequence,
             event_id=uuid4(),
-            app_server_instance_id=app_server_instance_id,
+            app_server_instance_id=app_server_instance_id or connection.app_server_instance_id,
             occurred_at=datetime.now(UTC),
             detail=detail,
         )
@@ -421,7 +480,7 @@ class CodexDeviceAuthorizationTestSupport:
         connection: AuthorizedAgentV2Connection,
         command: AgentCommandV2Detail,
     ) -> None:
-        """确认一个已经由 Agent 完成副作用的 v2 命令。"""
+        """通知控制面 Agent 已开始执行 v2 命令。"""
 
         websocket.send_text(
             cls.frame_v2(
@@ -432,38 +491,6 @@ class CodexDeviceAuthorizationTestSupport:
                     state="executing",
                     replayed=False,
                     recovery_required=False,
-                ),
-            )
-        )
-
-    @classmethod
-    def receive_v1_command(
-        cls,
-        websocket: WebSocketTestSession,
-    ) -> CodexAgentCommand:
-        """接收并验证一个 v1 command frame。"""
-
-        frame = CodexConnectionFrame.model_validate_json(websocket.receive_text())
-        if frame.message_type != "command":
-            raise AssertionError("Agent测试连接未收到command frame。")
-        return CodexAgentCommand.model_validate(frame.payload)
-
-    @classmethod
-    def acknowledge_v1_command(
-        cls,
-        websocket: WebSocketTestSession,
-        command: CodexAgentCommand,
-    ) -> None:
-        """确认一个 v1 Agent command。"""
-
-        websocket.send_text(
-            cls.frame_v1(
-                "command.ack",
-                CodexAgentCommandAck(
-                    command_id=command.command_id,
-                    operation_id=command.operation_id,
-                    state="accepted",
-                    replayed=False,
                 ),
             )
         )

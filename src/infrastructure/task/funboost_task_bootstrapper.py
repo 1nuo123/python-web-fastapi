@@ -8,6 +8,7 @@ import atexit
 import os
 from collections.abc import Callable
 from http import HTTPStatus
+from time import time
 from typing import TypedDict, cast
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
@@ -490,15 +491,31 @@ class FunboostTaskBootstrapper:
             # Funboost 只负责消息收发，真正的任务处理仍回到项目统一的处理器绑定上。
             message_envelope = TaskMessageEnvelope.model_validate(task_message)
             invocation = self._registration_registry.validate_message_payload(message_envelope)
-            self._task_execution_store.mark_running(
+            if not self._task_execution_store.try_mark_running(
+                task_id=message_envelope.header.message_id,
                 job_kind=message_envelope.payload.job_kind,
                 deduplication_key=message_envelope.payload.deduplication_key,
                 attempt_count=FUNBOOST_INITIAL_ATTEMPT_COUNT,
                 backend=TaskBackend.FUNBOOST,
                 queue_name=detail.queue_name,
                 stage=TaskExecutionStage.CONSUME_EXECUTION,
-            )
-            invocation.binding.handler.handle(invocation)
+            ):
+                return
+            try:
+                invocation.binding.handler.handle(invocation)
+            except Exception as exc:
+                self._task_execution_store.mark_retrying(
+                    job_kind=message_envelope.payload.job_kind,
+                    deduplication_key=message_envelope.payload.deduplication_key,
+                    attempt_count=FUNBOOST_MAX_RETRY_OFFSET,
+                    next_retry_at_epoch=int(time()),
+                    last_error_type=type(exc).__name__,
+                    last_error_message=str(exc)[:512],
+                    backend=TaskBackend.FUNBOOST,
+                    queue_name=detail.queue_name,
+                    stage=TaskExecutionStage.CONSUME_EXECUTION,
+                )
+                raise
             self._task_execution_store.mark_success(
                 job_kind=message_envelope.payload.job_kind,
                 deduplication_key=message_envelope.payload.deduplication_key,

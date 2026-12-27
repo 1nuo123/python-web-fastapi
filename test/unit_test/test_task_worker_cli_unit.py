@@ -90,10 +90,8 @@ class TestTaskWorkerCliUnit:
         """验证 worker 正常退出时总是释放资源。"""
 
         mount = StubTaskWorkerResourceMount()
-        app = StubTaskWorkerApp(
-            state=StubTaskWorkerState(container=StubTaskWorkerContainer(resource_mount=mount))
-        )
-        monkeypatch.setattr(run_task_worker, "create_app", lambda **_kwargs: app)
+        bundle = StubTaskWorkerContainer(resource_mount=mount)
+        monkeypatch.setattr(run_task_worker, "assemble_worker_runtime", lambda **_kwargs: bundle)
         monkeypatch.setattr(run_task_worker.signal, "signal", lambda *_args: None)
         worker = run_task_worker.TaskWorkerCli()
         worker._stop_event.set()  # noqa: SLF001

@@ -20,12 +20,7 @@ from src.api.endpoint_security_protection.contract_security_protection import (
     SecurityIpBlockReleasePayload,
     SecurityIpBlockReleaseRequest,
 )
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.application.admin.security_protection.manage_admin_security_ip_blocks_usecase import (
     SecurityIpBlockCreateCommand,
     SecurityIpBlockEventContext,
@@ -283,16 +278,12 @@ class SecurityProtectionBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.SECURITY_PROTECTION.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供安全防护管理模块信封。
+        提供安全防护管理模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=SecurityProtectionRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=SecurityProtectionRouteCatalog().router,
         )

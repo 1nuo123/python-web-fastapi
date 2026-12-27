@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from functools import cached_property
 from pathlib import Path
 
-from src.core.codex_contract.agent_release_manifest_contract import parse_agent_release_version
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerSchemaManifestEnvelope,
     AppServerSchemaReviewStatus,
 )
+from src.core.codex_contract.app_server_used_contract import EVALUATOR_VERSION, UsedProtocolContract
 from src.domain.codex.codex_compatibility_policy import (
     CodexCompatibilityPolicy,
     CodexCompatibilityResult,
@@ -34,31 +33,28 @@ class AppServerManifestRegistry:
         )
 
     @cached_property
+    def used_contract(self) -> UsedProtocolContract:
+        contract = UsedProtocolContract.model_validate_json(
+            (self._protocol_root / "used_protocol_contract.json").read_bytes()
+        )
+        if (
+            contract.digest() != contract.contract_digest
+            or contract.evaluator_version != EVALUATOR_VERSION
+        ):
+            raise AppServerManifestValidationError("产品调用契约摘要或版本不一致。")
+        return contract
+
+    @property
     def release_version(self) -> str:
-        release = json.loads((self._protocol_root / "release.json").read_bytes())
-        if not isinstance(release, dict) or set(release) != {"recommended_codex_version"}:
-            raise AppServerManifestValidationError("App Server发行配置无效。")
-        version = release["recommended_codex_version"]
-        if not isinstance(version, str):
-            raise AppServerManifestValidationError("App Server需要精确版本。")
-        parse_agent_release_version(version)
-        return version
+        return self.used_contract.baseline_codex_version
 
     @cached_property
     def _manifest(self) -> AppServerSchemaManifestEnvelope:
-        directory = self._protocol_root / self.release_version
         manifest = AppServerSchemaManifestEnvelope.model_validate_json(
-            (directory / "manifest.json").read_bytes()
+            (self._protocol_root / self.release_version / "manifest.json").read_bytes()
         )
         if manifest.header.codex_version != self.release_version:
-            raise AppServerManifestValidationError("App Server manifest版本与发行配置不一致。")
-        detail = manifest.detail
-        for name, count, digest in (
-            ("json-schema", detail.json_schema_file_count, detail.json_schema_bundle_sha256),
-            ("typescript", detail.typescript_file_count, detail.typescript_bundle_sha256),
-        ):
-            if self._bundle(directory / name) != (count, digest):
-                raise AppServerManifestValidationError(f"App Server {name}数量或摘要不匹配。")
+            raise AppServerManifestValidationError("App Server manifest 与基线不一致。")
         return manifest
 
     def select(self, codex_version: str) -> AppServerSchemaManifestEnvelope | None:
@@ -79,44 +75,14 @@ class AppServerManifestRegistry:
             )
         return manifest
 
-    def schema_string_enum(
-        self, codex_version: str, schema_name: str, definition_name: str
-    ) -> frozenset[str]:
-        """从精确版本的冻结 schema 读取枚举，不另维护协议值集合。"""
-        if self.select(codex_version) is None or Path(schema_name).name != schema_name:
-            raise AppServerManifestValidationError("协议枚举必须来自已审核档案。")
-        schema = json.loads(
-            (self._protocol_root / codex_version / "json-schema" / "v2" / schema_name).read_bytes()
-        )
-        values = schema.get("definitions", {}).get(definition_name, {}).get("enum")
-        if (
-            not isinstance(values, list)
-            or not values
-            or any(not isinstance(value, str) for value in values)
-        ):
-            raise AppServerManifestValidationError("冻结 schema 缺少字符串枚举。")
-        return frozenset(values)
-
     def evaluate_runtime(
         self, compatibility: CodexConnectionCompatibilityTuple
     ) -> CodexCompatibilityResult:
         """诊断、连接握手和控制面使用同一版本规则。"""
         return self.build_policy().evaluate_connection(compatibility)
 
-    def matches_runtime_schema(self, codex_version: str, directory: Path) -> bool:
-        """原始摘要仍校验发布物完整性；运行生成器的 JSON 键顺序不改变协议。"""
-        frozen = self._protocol_root / codex_version / "json-schema"
-
-        def documents(root: Path) -> dict[str, object]:
-            return {
-                path.relative_to(root).as_posix(): json.loads(path.read_bytes())
-                for path in root.rglob("*.json")
-            }
-
-        return documents(frozen) == documents(directory)
-
     def build_policy(self) -> CodexCompatibilityPolicy:
-        return CodexCompatibilityPolicy(self._manifest)
+        return CodexCompatibilityPolicy(self._manifest, self.used_contract)
 
     def calculate_directory_digest(self, directory: str | Path) -> str:
         """按相对 POSIX 路径和原始字节计算稳定 SHA-256。"""

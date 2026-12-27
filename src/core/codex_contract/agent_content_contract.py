@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -111,7 +111,7 @@ class AgentContentBudgets(BaseModel):
     content_read: bool = True
 
     @model_validator(mode="after")
-    def validate_capacity(self):
+    def validate_capacity(self) -> Self:
         if self.query_inflight_max_bytes < max(
             self.history_page_max_bytes, self.content_chunk_max_message_bytes
         ):

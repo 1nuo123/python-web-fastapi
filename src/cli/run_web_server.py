@@ -8,9 +8,9 @@ from typing import Final
 import uvicorn
 
 from src.core.http_contract.web_bundle_contract import ApplicationModuleName
-from src.infrastructure.settings.application_settings import ApplicationSettings
 from src.infrastructure.logging.web_server_logging import build_web_server_log_config
 from src.infrastructure.settings.app_settings_loader import AppSettingsLoader
+from src.infrastructure.settings.application_settings import ApplicationSettings
 
 ASGI_APPLICATION_FACTORY: Final = "src.api.asgi_entry:create_app"
 WEB_SERVER_HOST: Final = "0.0.0.0"  # nosec B104 - 容器入口必须监听全部网络接口。

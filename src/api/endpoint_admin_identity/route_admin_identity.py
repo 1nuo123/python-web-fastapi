@@ -6,12 +6,7 @@ from src.api.endpoint_admin_identity.route_admin_identity_common import AdminIde
 from src.api.endpoint_admin_identity.route_admin_role import AdminRoleRouteCatalog
 from src.api.endpoint_admin_identity.route_admin_scope import AdminScopeRouteCatalog
 from src.api.endpoint_admin_identity.route_admin_user import AdminUserRouteCatalog
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.core.http_contract.web_bundle_contract import ApplicationModuleName, WebBundle
 
 
@@ -42,16 +37,12 @@ class AdminIdentityBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.ADMIN_IDENTITY.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供管理员身份模块信封。
+        提供管理员身份模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=AdminIdentityRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=AdminIdentityRouteCatalog().router,
         )

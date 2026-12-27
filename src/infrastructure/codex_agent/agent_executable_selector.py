@@ -2,24 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-import json
 import logging
 import sys
 from pathlib import Path
 from typing import Protocol
 
+from src.core.artifact_release_contract.runtime_contract import AgentReleaseBootstrapSettings
 from src.core.codex_contract.agent_release_manifest_contract import (
+    AGENT_EXECUTABLE_FILE_NAME,
+    RECEIPT_LIMIT,
+    AgentExecutableReceipt,
+    AgentExecutableReceiptPayload,
     parse_agent_release_version,
 )
+from src.infrastructure.artifact_release.ed25519_release_verifier import Ed25519ReleaseVerifier
+from src.infrastructure.artifact_release.release_catalog_store import ReleaseCatalogStore
 from src.infrastructure.artifact_release.signed_activation import (
-    ACTIVE_VERSION_FILE_NAME,
-    ActiveArtifactVersionRecord,
-    load_active_artifact_version,
+    FIRST_BOOT_BUDGET,
+    ActiveArtifactSlot,
+    AtomicArtifactActivationAdapter,
+    version_directory,
+)
+from src.infrastructure.artifact_release.windows_authenticode_verifier import (
+    WindowsAuthenticodeVerifier,
 )
 from src.infrastructure.codex_agent.agent_configuration import AgentBootstrapSettings
-
-AGENT_EXECUTABLE_FILE_NAME = "codex-remote-agent.exe"
 
 
 class AgentExecutableSignatureVerifierPort(Protocol):
@@ -42,7 +51,10 @@ class WindowsAgentFileVersionReader:
         except ImportError as exc:
             raise RuntimeError("Windows Agent运行环境缺少pywin32依赖。") from exc
 
-        fixed_info = win32api.GetFileVersionInfo(str(path), "\\")
+        try:
+            fixed_info = win32api.GetFileVersionInfo(str(path), "\\")
+        except win32api.error as exc:
+            raise ValueError("Agent 文件版本资源不可用。") from exc
         major = fixed_info["FileVersionMS"] >> 16
         minor = fixed_info["FileVersionMS"] & 0xFFFF
         patch = fixed_info["FileVersionLS"] >> 16
@@ -52,6 +64,52 @@ class WindowsAgentFileVersionReader:
         normalized = f"{major}.{minor}.{patch}"
         parse_agent_release_version(normalized)
         return normalized
+
+
+class Ed25519ReceiptExecutableVerifier:
+    def __init__(
+        self,
+        release: AgentReleaseBootstrapSettings,
+        *,
+        installed_root: Path,
+        releases_root: Path,
+        version_reader: WindowsAgentFileVersionReader,
+    ) -> None:
+        self._release = release
+        self._installed = installed_root.resolve() / AGENT_EXECUTABLE_FILE_NAME
+        self._root = releases_root.resolve()
+        self._reader = version_reader
+
+    async def verify(self, path: Path) -> AgentExecutableReceiptPayload:
+        payload = await asyncio.to_thread(self._verify, path)
+        if self._release.authenticode_signer_sha256_allowlist:
+            await WindowsAuthenticodeVerifier(
+                allowed_signer_sha256=self._release.authenticode_signer_sha256_allowlist
+            ).verify(path)
+        return payload
+
+    def _verify(self, path: Path) -> AgentExecutableReceiptPayload:
+        path = path.resolve(strict=True)
+        if path != self._installed and not path.is_relative_to(self._root):
+            raise PermissionError("release.path_denied")
+        sidecar = path.with_suffix(".exe.sig.json")
+        if sidecar.resolve(strict=True) != sidecar or sidecar.stat().st_size > RECEIPT_LIMIT:
+            raise PermissionError("release.invalid_receipt")
+        receipt = Ed25519ReleaseVerifier.verify_receipt(
+            AgentExecutableReceipt.model_validate_json(sidecar.read_bytes()),
+            self._release.trusted_release_public_keys,
+        )
+        if (
+            path.name != receipt.file_name
+            or receipt.channel != self._release.channel
+            or path.stat().st_size != receipt.size_bytes
+            or self._reader.read(path) != receipt.version
+        ):
+            raise PermissionError("release.receipt_mismatch")
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != receipt.sha256:
+                raise PermissionError("release.digest_mismatch")
+        return receipt
 
 
 class AgentExecutableSelector:
@@ -73,6 +131,7 @@ class AgentExecutableSelector:
         installed_executable_path: Path,
         releases_root: Path,
         bootstrap: AgentBootstrapSettings,
+        for_run: bool = True,
     ) -> Path:
         """在 MSI 内置版本和已激活在线版本中选择可信的较新版本。"""
 
@@ -80,41 +139,60 @@ class AgentExecutableSelector:
         installed_version = self._version_reader.read(installed_path)
         if installed_version != bootstrap.agent_version:
             raise PermissionError("MSI内置Agent版本与bootstrap版本不一致。")
-        if bootstrap.release is None or self._signature_verifier is None:
+        if bootstrap.release is None:
             return installed_path
+        if installed_path != installed_executable_path.parent.resolve() / AGENT_EXECUTABLE_FILE_NAME:
+            raise PermissionError("release.path_denied")
+        if not installed_path.with_suffix(".exe.sig.json").exists():
+            return installed_path
+        if self._signature_verifier is None:
+            raise PermissionError("release.missing_verifier")
         await self._signature_verifier.verify(installed_path)
-        active_record_path = releases_root.resolve() / ACTIVE_VERSION_FILE_NAME
-        if not active_record_path.is_file():
+        release = bootstrap.release
+        if not release.enabled:
             return installed_path
+        activation = AtomicArtifactActivationAdapter(root=releases_root)
+        store = ReleaseCatalogStore(releases_root, release.channel)
+        floor = store.minimum(release.minimum_security_version)
         try:
-            active = self._load_active_release(releases_root)
-            if parse_agent_release_version(active.version) <= parse_agent_release_version(
-                installed_version
-            ):
-                return installed_path
-            active_path = self._validate_active_path(active, releases_root)
-            self._validate_active_digest(active, active_path)
-            if self._version_reader.read(active_path) != active.version:
-                raise PermissionError("Agent活动版本记录与可执行文件版本不一致。")
-            await self._signature_verifier.verify(active_path)
-        except (OSError, ValueError, PermissionError):
-            self._logger.exception("Agent活动版本校验失败，回退到MSI内置版本。")
+            active = activation.read()
+        except (ValueError, OSError):
+            self._logger.exception("活动记录损坏，使用内置版本。")
             return installed_path
-        return active_path
-
-    @staticmethod
-    def _load_active_release(releases_root: Path) -> ActiveArtifactVersionRecord:
-        active_path = releases_root.resolve() / ACTIVE_VERSION_FILE_NAME
-        if not active_path.is_file():
-            raise FileNotFoundError("Agent不存在活动在线版本。")
-        try:
-            return load_active_artifact_version(active_path)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            raise ValueError("Agent活动版本记录无效。") from exc
+        if active is None:
+            return installed_path
+        exhausted = active.pending_first_boot and active.boot_attempts >= FIRST_BOOT_BUDGET
+        if exhausted and for_run:
+            store.remember_boot_failure(active.current.digest_sha256)
+        for slot in (active.current, active.last_known_good):
+            if slot is None or (slot == active.current and exhausted):
+                continue
+            try:
+                if parse_agent_release_version(slot.version) <= parse_agent_release_version(
+                    installed_version
+                ) or parse_agent_release_version(slot.version) < parse_agent_release_version(floor):
+                    continue
+                path = self._validate_active_path(slot, releases_root)
+                receipt = await self._signature_verifier.verify(path)
+                if (
+                    not isinstance(receipt, AgentExecutableReceiptPayload)
+                    or receipt.version != slot.version
+                    or receipt.sha256 != slot.digest_sha256
+                ):
+                    raise PermissionError("release.pointer_mismatch")
+            except (ValueError, OSError, RuntimeError):
+                self._logger.warning("版本 %s 未通过验签。", slot.version)
+                continue
+            if for_run and slot != active.current:
+                activation.restore(active, slot)
+            return path
+        if for_run:
+            activation.restore(active, None)
+        return installed_path
 
     @staticmethod
     def _validate_active_path(
-        active: ActiveArtifactVersionRecord,
+        active: ActiveArtifactSlot,
         releases_root: Path,
     ) -> Path:
         from src.core.artifact_release_contract.artifact_contract import (
@@ -132,22 +210,7 @@ class AgentExecutableSelector:
             raise PermissionError("Agent活动版本身份不符合Windows正式发布契约。")
         root = releases_root.resolve()
         active_path = active.path.resolve(strict=True)
-        expected_path = (
-            root
-            / AGENT_EXECUTABLE_FILE_NAME
-            / ArtifactPlatform.WINDOWS.value
-            / ArtifactArchitecture.X86_64.value
-            / ArtifactChannel.STABLE.value
-            / active.version
-            / AGENT_EXECUTABLE_FILE_NAME
-        ).resolve()
-        if active_path != expected_path:
-            raise PermissionError("Agent活动版本路径超出受控发布目录。")
+        expected_path = version_directory(root, active) / AGENT_EXECUTABLE_FILE_NAME
+        if active_path != expected_path or active.path != expected_path:
+            raise PermissionError("Agent 活动版本路径超出受控发布目录。")
         return active_path
-
-    @staticmethod
-    def _validate_active_digest(active: ActiveArtifactVersionRecord, path: Path) -> None:
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if digest != active.digest_sha256:
-            raise PermissionError("Agent活动版本摘要校验失败。")

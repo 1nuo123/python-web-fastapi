@@ -1,13 +1,13 @@
 """真实CLI -> Agent窗口 -> WSS -> 签名HTTP分页；只创建并清理隔离验收线程。"""
 
 import asyncio
-import ssl
 import hashlib
 import sys
 from pathlib import Path
 
 import httpx
 
+from scripts.codex.acceptance._support import build_tls_ssl_context
 from test.fixtures.codex_device_authorization_test_support import (
     CodexDeviceAuthorizationTestSupport,
 )
@@ -31,7 +31,7 @@ async def run_history_window(channel, *, origin, certificate, run_task, report, 
             raise
 
     AgentBoundedHistoryReader.read = observed_read
-    client = channel._supervisor.handle.client
+    client = channel.app_server_coordinator.supervisor.handle.client
     workspace = channel._workspace_registry.list_workspaces()[0]
     result = await client.request(
         "thread/start",
@@ -62,14 +62,15 @@ async def run_history_window(channel, *, origin, certificate, run_task, report, 
                 if run_task.done():
                     await run_task
                 await asyncio.sleep(0.2)
-        await channel._send_snapshot(channel._supervisor.handle, channel._active_sender)
+        await channel._send_snapshot(channel.app_server_coordinator.supervisor.handle, channel._active_sender)
+
+        context = build_tls_ssl_context(certificate)
 
         def authenticate():
-            with httpx.Client(base_url=origin, verify=str(certificate), trust_env=False) as browser:
+            with httpx.Client(base_url=origin, verify=context, trust_env=False) as browser:
                 return CodexDeviceAuthorizationTestSupport.issue_browser_access_token(browser)
 
         token = await asyncio.to_thread(authenticate)
-        context = ssl.create_default_context(cafile=str(certificate))
         path = f"/codex/hosts/{channel._settings.agent.host_id}/threads/{thread_id}"
         async with httpx.AsyncClient(
             base_url=origin,

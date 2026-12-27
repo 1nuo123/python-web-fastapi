@@ -228,15 +228,18 @@ class TestAdminSettingsInterface:
         with TestClient(app) as client:
             access_token = self._issue_admin_token(client)
             auth_header = self._build_auth_header(access_token)
+            candidate = client.get(
+                ADMIN_SETTINGS_RELOAD_CANDIDATE_PATH, headers=auth_header
+            ).json()[DATA_FIELD][DETAIL_FIELD]
             invalid_response = client.post(
                 ADMIN_SETTINGS_RELOAD_PATH,
                 headers=auth_header,
-                json=self._build_reload_request(extra_field=True),
+                json=self._build_reload_request(candidate, extra_field=True),
             )
             reload_response = client.post(
                 ADMIN_SETTINGS_RELOAD_PATH,
                 headers=auth_header,
-                json=self._build_reload_request(),
+                json=self._build_reload_request(candidate),
             )
             audit_page = app.state.container.resource_mount.list_admin_audit_events(
                 AdminAuditQuery(
@@ -327,13 +330,17 @@ class TestAdminSettingsInterface:
             return module_overrides
         return SettingsMappingMerger().merge(module_overrides, overrides)
 
-    def _build_reload_request(self, *, extra_field: bool = False) -> dict[str, object]:
+    def _build_reload_request(
+        self, candidate: dict[str, object], *, extra_field: bool = False
+    ) -> dict[str, object]:
         """
         构建热更新请求体。
         """
 
         detail: dict[str, object] = {
             KIND_FIELD: ADMIN_SETTINGS_RELOAD_REQUEST_KIND,
+            "expected_digest": candidate[DIGEST_FIELD],
+            "expected_active_version": candidate["active_version"],
             SCHEMA_VERSION_FIELD: ADMIN_SETTINGS_RELOAD_SCHEMA_VERSION,
         }
         if extra_field:

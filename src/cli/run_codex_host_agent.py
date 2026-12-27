@@ -13,7 +13,7 @@ import platform
 import subprocess  # nosec B404
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import AsyncExitStack, contextmanager
+from contextlib import AsyncExitStack, ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -21,18 +21,21 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import portalocker
-from loguru import logger
 
+from src.cli.cli_logging import configure_cli_stderr_logging
 from src.core.artifact_release_contract.runtime_contract import (
     ArtifactReleaseRuntimeSettings,
 )
+from src.core.codex_contract.agent_release_manifest_contract import AGENT_EXECUTABLE_FILE_NAME
 from src.core.codex_contract.agent_runtime_health_contract import AgentRuntimeStatus
 from src.core.codex_contract.connection_session_contract import (
     CodexConnectionProtocolVersion,
 )
 from src.core.http_contract.outbound_http_client_contract import AsyncHttpClientDetail
-from src.infrastructure.artifact_release.windows_authenticode_verifier import (
-    WindowsAuthenticodeVerifier,
+from src.infrastructure.artifact_release.release_catalog_store import ReleaseCatalogStore
+from src.infrastructure.artifact_release.signed_activation import (
+    FIRST_BOOT_BUDGET,
+    AtomicArtifactActivationAdapter,
 )
 from src.infrastructure.codex_agent.agent_command_journal import AgentCommandJournal
 from src.infrastructure.codex_agent.agent_configuration import (
@@ -52,9 +55,13 @@ from src.infrastructure.codex_agent.agent_deployment_profile import (
     AgentDeploymentProfile,
     resolve_agent_deployment_paths,
 )
-from src.infrastructure.codex_agent.agent_doctor import AgentDoctor
+from src.infrastructure.codex_agent.agent_doctor import (
+    LOCAL_STDERR_LOG_FILE_NAME,
+    AgentDoctor,
+)
 from src.infrastructure.codex_agent.agent_executable_selector import (
     AgentExecutableSelector,
+    Ed25519ReceiptExecutableVerifier,
     WindowsAgentFileVersionReader,
 )
 from src.infrastructure.codex_agent.agent_network_policy import (
@@ -74,9 +81,9 @@ from src.infrastructure.codex_agent.agent_setup import (
     WindowsEnrollmentUi,
 )
 from src.infrastructure.codex_agent.agent_startup_updater import (
+    AgentSecurityVersionBlocked,
     AgentStartupUpdateState,
     AgentVersionPolicy,
-    CodexAgentReleaseManifestClient,
     CodexAgentStartupUpdater,
     CodexAgentUpdateHealthCheck,
 )
@@ -84,7 +91,6 @@ from src.infrastructure.codex_agent.agent_workspace_registry import (
     AgentWorkspaceRegistry,
     WindowsAgentConfigPermissionVerifier,
 )
-from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.app_server_process_supervisor import CodexProcessSupport
 from src.infrastructure.codex_agent.windows_agent_task import (
     WindowsAgentTaskController,
@@ -123,6 +129,8 @@ AGENT_LOG_BACKUP_COUNT = 3
 AGENT_USER_ERROR_EXIT_CODE = 2
 AGENT_RUNTIME_ERROR_EXIT_CODE = 1
 
+logger = logging.getLogger(__name__)
+
 
 class CodexPrerequisiteError(OSError):
     """已有 CLI 环境检查失败，保留可供 UI 展示的稳定阶段。"""
@@ -155,6 +163,9 @@ class CodexHostAgentCli:
         doctor_parser = subparsers.add_parser(AGENT_COMMAND_DOCTOR, help="执行脱敏诊断")
         doctor_parser.add_argument(
             "--local-only", action="store_true", help="仅执行本地更新健康检查"
+        )
+        doctor_parser.add_argument(
+            "--update-health-gate", action="store_true", help="只读核验候选 EXE 与本地运行资源"
         )
         setup_parser = subparsers.add_parser(AGENT_COMMAND_SETUP, help="首次绑定这台电脑")
         setup_parser.add_argument("--api-url", required=True)
@@ -229,12 +240,11 @@ class CodexHostAgentCli:
                 state_directory=runtime_settings.agent.state_database.parent
             ):
                 update_exit_code = None
-                if (
-                    bootstrap.release is not None
-                    and bootstrap.release.enabled
-                    and AgentVersionPolicy().is_older(
-                        runtime_version, bootstrap.release.minimum_security_version
-                    )
+                if bootstrap.release is not None and AgentVersionPolicy().is_older(
+                    runtime_version,
+                    ReleaseCatalogStore(
+                        config_path.parent / "releases", bootstrap.release.channel
+                    ).minimum(bootstrap.release.minimum_security_version),
                 ):
                     update_exit_code = await self._apply_startup_update(
                         settings=runtime_settings,
@@ -243,7 +253,16 @@ class CodexHostAgentCli:
                         bootstrap=bootstrap,
                         agent_logger=agent_logger,
                     )
-                if update_exit_code is not None:
+                    if update_exit_code is None:
+                        await self._record_update_status(
+                            runtime_settings.agent.state_database,
+                            state="blocked",
+                            target_version=None,
+                            reason_code="minimum_security_version_blocked",
+                        )
+                        raise AgentSecurityVersionBlocked(
+                            "当前 Agent 低于最低安全版本，需要升级安装包。"
+                        )
                     return update_exit_code
                 async with AsyncExitStack() as resources:
                     network = AgentNetworkPolicy(runtime_settings.agent)
@@ -266,7 +285,34 @@ class CodexHostAgentCli:
                     key_store = WindowsDpapiDeviceKeyStore(
                         root=runtime_settings.agent.state_database.parent / "keys"
                     )
+                    local_stderr_log_path = (
+                        runtime_settings.agent.state_database.parent
+                        / "logs"
+                        / LOCAL_STDERR_LOG_FILE_NAME
+                    )
+                    releases_root = (config_path.parent / "releases").resolve()
+                    activation = AtomicArtifactActivationAdapter(root=releases_root)
+                    running_path = Path(sys.executable).resolve()
+                    pointer = (
+                        activation.read() if running_path.is_relative_to(releases_root) else None
+                    )
+                    pending = (
+                        pointer is not None
+                        and pointer.pending_first_boot
+                        and pointer.current.path == running_path
+                    )
+
+                    def confirm_first_boot(online: bool) -> None:
+                        if not online:
+                            report = AgentDoctor(
+                                settings=runtime_settings, device_key_store=key_store
+                            ).update_health_gate()
+                            if report.exit_code != 0:
+                                raise RuntimeError("新版本首启本地健康检查失败。")
+                        activation.confirm(running_path)
+
                     channel = AgentControlChannel(
+                        on_first_boot=confirm_first_boot if pending else None,
                         settings=runtime_settings,
                         network_policy=network,
                         config_path=config_path,
@@ -289,6 +335,7 @@ class CodexHostAgentCli:
                             runtime_settings.agent.state_database
                         ),
                         logger=agent_logger,
+                        local_stderr_log_path=local_stderr_log_path,
                     )
                     channel_task = asyncio.create_task(channel.run())
                     update_task = asyncio.create_task(
@@ -305,7 +352,7 @@ class CodexHostAgentCli:
                         done, _ = await asyncio.wait(
                             (channel_task, update_task), return_when=asyncio.FIRST_COMPLETED
                         )
-                        if update_task in done:
+                        if update_task in done or channel.should_exit_for_update:
                             update_exit_code = await update_task
                         await channel_task
                         return update_exit_code or 0
@@ -336,27 +383,37 @@ class CodexHostAgentCli:
                     bootstrap=bootstrap,
                     agent_logger=agent_logger,
                 )
-            except PermissionError:
-                channel.request_shutdown()
+            except AgentSecurityVersionBlocked:
+                await channel.wait_until_idle_for_update()
                 raise
             if result is not None:
-                while not channel.request_shutdown_if_idle():
-                    await asyncio.sleep(settings.agent.heartbeat_seconds)
-                return result
+                return result if await channel.wait_until_idle_for_update() else None
             await asyncio.sleep(3600)
 
     async def run_doctor(
-        self, settings: CodexHostAgentSettings, *, local_only: bool = False
+        self,
+        settings: CodexHostAgentSettings,
+        *,
+        local_only: bool = False,
+        update_health_gate: bool = False,
     ) -> int:
         """执行诊断并记录脱敏 JSON。"""
 
-        report = await AgentDoctor(
+        doctor = AgentDoctor(
             settings=settings,
             secret_store=WindowsAgentSecretStore(),
             device_key_store=WindowsDpapiDeviceKeyStore(
                 root=settings.agent.state_database.parent / "keys"
             ),
-        ).run(local_only=local_only)
+        )
+        if update_health_gate:
+            report = doctor.update_health_gate()
+            logger.info("Agent 本地健康门 %s", report.model_dump_json())
+            return int(report.exit_code)
+        report = await doctor.run(local_only=local_only)
+        if local_only:
+            logger.info("Agent 本地诊断 %s", report.model_dump_json())
+            return int(report.exit_code)
         doctor_status = AgentRuntimeStatus.from_doctor_report(
             report,
             checked_at=datetime.now(UTC),
@@ -369,7 +426,7 @@ class CodexHostAgentCli:
                 "doctor_issue_codes": doctor_status.doctor_issue_codes,
             },
         )
-        logger.info("Agent doctor结果：{}", report.model_dump_json())
+        logger.info("Agent doctor结果：%s", report.model_dump_json())
         return int(report.exit_code)
 
     @staticmethod
@@ -387,7 +444,7 @@ class CodexHostAgentCli:
         AgentRuntimeStatusStore(state_database).update(updates)
 
     @classmethod
-    def _record_update_status(
+    async def _record_update_status(
         cls,
         state_database: Path,
         *,
@@ -395,15 +452,20 @@ class CodexHostAgentCli:
         target_version: str | None,
         reason_code: str | None,
     ) -> None:
-        cls._merge_runtime_status(
-            state_database,
-            {
-                "update_state": state,
-                "update_checked_at": datetime.now(UTC),
-                "update_target_version": target_version,
-                "update_reason_code": reason_code,
-            },
-        )
+        # Status projection failures must not stop a busy channel or undo a committed update.
+        try:
+            await asyncio.to_thread(
+                cls._merge_runtime_status,
+                state_database,
+                {
+                    "update_state": state,
+                    "update_checked_at": datetime.now(UTC),
+                    "update_target_version": target_version,
+                    "update_reason_code": reason_code,
+                },
+            )
+        except (OSError, ValueError, portalocker.exceptions.LockException):
+            logging.getLogger("codex_host_agent").warning("更新状态暂时无法写入。", exc_info=True)
 
     async def run_setup(
         self,
@@ -425,7 +487,6 @@ class CodexHostAgentCli:
     ) -> int:
         """运行首次授权并写入不含密钥材料的 Agent 配置。"""
 
-        profile = AppServerManifestRegistry().recommended_manifest()
         try:
             self._validate_codex_prerequisite(codex_binary)
         except CodexPrerequisiteError as exc:
@@ -462,10 +523,12 @@ class CodexHostAgentCli:
                     verification_url=verification_url,
                     display_name=display_name,
                     platform="windows",
-                    expected_codex_version=profile.header.codex_version,
+                    minimum_codex_version=bootstrap.minimum_codex_version
+                    if bootstrap
+                    else "0.177.3",
                     codex_binary=codex_binary,
                     agent_version=agent_version,
-                    schema_digest=profile.detail.json_schema_bundle_sha256,
+                    blocked_codex_versions=bootstrap.blocked_codex_versions if bootstrap else (),
                     workspace=(
                         AgentWorkspaceSettings(
                             key=workspace_key,
@@ -583,7 +646,9 @@ class CodexHostAgentCli:
                         WindowsAgentTaskController(
                             config_path=config_path, deployment_profile=deployment_profile
                         ).pause()
-                        backup = config_path.with_name(f"agent.revoked-{current.agent.host_id}.toml")
+                        backup = config_path.with_name(
+                            f"agent.revoked-{current.agent.host_id}.toml"
+                        )
                         if current.agent.key_id is not None:
                             WindowsDpapiDeviceKeyStore(
                                 root=current.agent.state_database.parent / "keys"
@@ -635,28 +700,65 @@ class CodexHostAgentCli:
     ) -> int:
         """选择可信的较新 Agent，并完整转发稳定安装入口。"""
 
+        # Serialize selection and boot accounting across the whole restart loop.
+        # The child takes the runtime lock only after it has parsed its configuration.
+        with ExitStack() as resources:
+            if launch_command == AGENT_COMMAND_RUN:
+                launcher_lock = portalocker.Lock(
+                    config_path.parent / "launcher.lock",
+                    mode="a",
+                    timeout=0,
+                    flags=portalocker.LockFlags.EXCLUSIVE | portalocker.LockFlags.NON_BLOCKING,
+                )
+                launcher_lock.acquire()
+                resources.callback(launcher_lock.release)
+            return self._launch_selected(
+                config_path=config_path,
+                bootstrap_path=bootstrap_path,
+                launch_command=launch_command,
+                uri=uri,
+                deployment_profile=deployment_profile,
+            )
+
+    def _launch_selected(
+        self,
+        *,
+        config_path: Path,
+        bootstrap_path: Path,
+        launch_command: str,
+        uri: str | None,
+        deployment_profile: AgentDeploymentProfile,
+    ) -> int:
         bootstrap = AgentBootstrapSettingsLoader().load(bootstrap_path)
         bootstrap.validate_deployment_profile(deployment_profile)
         release = bootstrap.release
+        root = config_path.parent / "releases"
+        activation = AtomicArtifactActivationAdapter(root=root)
+        reader = WindowsAgentFileVersionReader()
         selector = AgentExecutableSelector(
-            version_reader=WindowsAgentFileVersionReader(),
-            signature_verifier=(
-                WindowsAuthenticodeVerifier(
-                    allowed_signer_sha256=release.authenticode_signer_sha256_allowlist
-                )
-                if release is not None
-                else None
-            ),
+            version_reader=reader,
+            signature_verifier=Ed25519ReceiptExecutableVerifier(
+                release,
+                installed_root=bootstrap_path.parent,
+                releases_root=root,
+                version_reader=reader,
+            )
+            if release is not None
+            else None,
         )
-        maximum_restarts = 3 if launch_command == AGENT_COMMAND_RUN else 0
-        for _ in range(maximum_restarts + 1):
+        running = launch_command == AGENT_COMMAND_RUN
+        restarts = 0
+        while True:
             executable_path = asyncio.run(
                 selector.select(
                     installed_executable_path=Path(sys.executable),
-                    releases_root=config_path.parent / "releases",
+                    releases_root=root,
                     bootstrap=bootstrap,
+                    for_run=running,
                 )
             )
+            candidate = executable_path.resolve() != Path(sys.executable).resolve()
+            pending = running and candidate and activation.start_attempt(executable_path)
             forwarded_arguments = [
                 "--config",
                 str(config_path),
@@ -676,17 +778,28 @@ class CodexHostAgentCli:
             if executable_path.resolve() == Path(sys.executable).resolve():
                 return_code = self.execute(forwarded_arguments)
             else:
-                completed = self._subprocess_launcher.run(
-                    WindowsSubprocessRequest(
-                        argv=(str(executable_path), *forwarded_arguments),
-                        timeout_seconds=None,
-                        log_category=WindowsSubprocessLogCategory.WINDOWS,
+                try:
+                    completed = self._subprocess_launcher.run(
+                        WindowsSubprocessRequest(
+                            argv=(str(executable_path), *forwarded_arguments),
+                            timeout_seconds=None,
+                            log_category=WindowsSubprocessLogCategory.WINDOWS,
+                        )
                     )
-                )
-                return_code = completed.return_code
-            if return_code != AGENT_UPDATE_RESTART_EXIT_CODE:
+                    return_code = completed.return_code
+                except OSError:
+                    if not pending:
+                        raise
+                    return_code = 1
+            if pending:
+                record = activation.read()
+                if record and record.pending_first_boot and record.current.path == executable_path:
+                    continue
+            if not running or return_code != AGENT_UPDATE_RESTART_EXIT_CODE:
                 return return_code
-        raise OSError("Agent超过允许的更新重启次数。")
+            restarts += 1
+            if restarts > FIRST_BOOT_BUDGET:
+                raise OSError("Agent超过允许的更新重启次数。")
 
     def execute(self, argv: Sequence[str] | None = None) -> int:
         """执行命令行。"""
@@ -697,7 +810,18 @@ class CodexHostAgentCli:
         config_path = arguments.config or deployment_paths.config_path
         bootstrap_path = arguments.bootstrap or self._default_bootstrap_path()
         command = arguments.command or AGENT_COMMAND_RUN
-        self._configure_logging(config_path.parent)
+        if (
+            command == AGENT_COMMAND_DOCTOR
+            and arguments.update_health_gate
+            and arguments.bootstrap is None
+            and not bootstrap_path.is_file()
+        ):
+            bootstrap_path = config_path.with_name(AGENT_BOOTSTRAP_FILE_NAME)
+        configure_cli_stderr_logging()
+        if command != AGENT_COMMAND_DOCTOR or not (
+            arguments.update_health_gate or arguments.local_only
+        ):
+            self._configure_logging(config_path.parent)
         try:
             if command == AGENT_COMMAND_LAUNCH:
                 return self.run_launcher(
@@ -741,7 +865,17 @@ class CodexHostAgentCli:
             if settings.agent.deployment_profile is not deployment_profile:
                 raise ValueError("Agent配置的deployment_profile与启动参数不一致。")
             if command == AGENT_COMMAND_DOCTOR:
-                return asyncio.run(self.run_doctor(settings, local_only=arguments.local_only))
+                if arguments.update_health_gate:
+                    AgentBootstrapSettingsLoader().load(bootstrap_path).validate_deployment_profile(
+                        deployment_profile
+                    )
+                return asyncio.run(
+                    self.run_doctor(
+                        settings,
+                        local_only=arguments.local_only,
+                        update_health_gate=arguments.update_health_gate,
+                    )
+                )
             bootstrap = AgentBootstrapSettingsLoader().load(bootstrap_path)
             bootstrap.validate_deployment_profile(deployment_profile)
             return asyncio.run(
@@ -846,7 +980,9 @@ class CodexHostAgentCli:
         if isinstance(error, httpx.RequestError):
             return "无法连接正式服务器，请检查网络和系统时间后重试。"
         if isinstance(error, CodexPrerequisiteError):
-            return f"本机 Codex 检查失败（{error.stage}）：{error}Agent 未修改登录、凭证或系统环境。"
+            return (
+                f"本机 Codex 检查失败（{error.stage}）：{error}Agent 未修改登录、凭证或系统环境。"
+            )
         return str(error)
 
     def _show_interactive_error(self, message: str) -> None:
@@ -962,42 +1098,34 @@ class CodexHostAgentCli:
         agent_logger: logging.Logger,
     ) -> int | None:
         release = bootstrap.release
-        if release is None or not release.enabled:
-            self._record_update_status(
+        if (
+            release is None
+            or not release.enabled
+            or not (bootstrap_path.parent / f"{AGENT_EXECUTABLE_FILE_NAME}.sig.json").is_file()
+        ):
+            await self._record_update_status(
                 settings.agent.state_database,
                 state="disabled",
                 target_version=None,
                 reason_code="release_channel_disabled",
             )
             return None
-        runtime_settings = ArtifactReleaseRuntimeSettings(
-            enabled=True,
-            trusted_root_path=str(bootstrap_path.parent / release.trusted_root_file_name),
-            repository_url=release.repository_url,
-            repository_host_allowlist=release.repository_host_allowlist,
-            authenticode_signer_sha256_allowlist=(release.authenticode_signer_sha256_allowlist),
-            max_download_bytes=release.max_download_bytes,
-            request_timeout_seconds=release.request_timeout_seconds,
-            staging_root=str(config_path.parent / "releases"),
-            retained_versions=release.retained_versions,
-            health_timeout_seconds=release.health_timeout_seconds,
-            rollback_budget=release.rollback_budget,
-            minimum_security_version=release.minimum_security_version,
-        )
-        runtime = CodexAgentReleaseRuntime.build(
-            runtime_settings, network=AgentNetworkPolicy(settings.agent)
-        )
+        runtime: CodexAgentReleaseRuntime | None = None
         target_version: str | None = None
         try:
+            runtime_settings = ArtifactReleaseRuntimeSettings(
+                **release.model_dump(),
+                staging_root=str(config_path.parent / "releases"),
+                launcher_version=bootstrap.agent_version,
+            )
+            runtime = CodexAgentReleaseRuntime.build(
+                runtime_settings, network=AgentNetworkPolicy(settings.agent)
+            )
             updater = CodexAgentStartupUpdater(
                 runtime=runtime,
-                manifest_client=CodexAgentReleaseManifestClient(
-                    catalog=runtime.catalog,
-                ),
                 version_policy=AgentVersionPolicy(),
             )
             state = await updater.execute(
-                manifest_target_path=release.manifest_target_path,
                 current_version=settings.protocol.agent_version,
                 minimum_security_version=release.minimum_security_version,
                 host_id=settings.agent.host_id,
@@ -1009,8 +1137,8 @@ class CodexHostAgentCli:
                 ),
             )
             target_version = updater.last_target_version
-        except PermissionError:
-            self._record_update_status(
+        except AgentSecurityVersionBlocked:
+            await self._record_update_status(
                 settings.agent.state_database,
                 state="blocked",
                 target_version=None,
@@ -1018,27 +1146,31 @@ class CodexHostAgentCli:
             )
             raise
         except Exception as exc:
-            self._record_update_status(
+            await self._record_update_status(
                 settings.agent.state_database,
                 state="failed",
                 target_version=None,
-                reason_code=f"{type(exc).__name__}"[:128],
+                reason_code=str(getattr(exc, "reason_code", type(exc).__name__))[:128],
             )
             agent_logger.exception("Agent启动更新检查失败，继续运行当前安全版本。")
             return None
         finally:
-            await runtime.close()
+            if runtime is not None:
+                try:
+                    await runtime.close()
+                except Exception:
+                    agent_logger.warning("关闭更新下载连接失败。", exc_info=True)
         if state is AgentStartupUpdateState.UPDATED:
-            self._record_update_status(
+            await self._record_update_status(
                 settings.agent.state_database,
-                state="updated",
+                state="ready",
                 target_version=target_version,
                 reason_code=None,
             )
-            agent_logger.info("Agent新版本已通过健康检查，将由计划任务重启应用。")
+            agent_logger.info("Agent 新版本已就绪，待空闲重启。")
             return AGENT_UPDATE_RESTART_EXIT_CODE
         if state is AgentStartupUpdateState.ROLLED_BACK:
-            self._record_update_status(
+            await self._record_update_status(
                 settings.agent.state_database,
                 state="rolled_back",
                 target_version=None,
@@ -1046,7 +1178,7 @@ class CodexHostAgentCli:
             )
             agent_logger.error("Agent新版本健康检查失败，已恢复上一版本。")
         else:
-            self._record_update_status(
+            await self._record_update_status(
                 settings.agent.state_database,
                 state="not_eligible"
                 if state is AgentStartupUpdateState.NOT_ELIGIBLE

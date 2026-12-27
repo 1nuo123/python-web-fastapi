@@ -38,6 +38,9 @@ class CodexHostCompatibilityState(StrEnum):
 
     UNKNOWN = "unknown"
     COMPATIBLE = "compatible"
+    SAVED_DATA_ONLY = "saved_data_only"
+    ONLINE_READ_VERIFIED = "online_read_verified"
+    CAPABILITY_DEGRADED = "capability_degraded"
     READ_ONLY = "read_only"
     UPGRADE_REQUIRED = "upgrade_required"
     BLOCKED = "blocked"
@@ -92,6 +95,8 @@ class CodexHostCompatibilityDetail(BaseModel):
 
     state: CodexHostCompatibilityState = CodexHostCompatibilityState.UNKNOWN
     reason_code: str | None = Field(default=None, max_length=128)
+    degradation_reasons: tuple[str, ...] = ()
+    allowed_commands: tuple[str, ...] = ()
 
 
 class CodexHostUpdateDetail(BaseModel):

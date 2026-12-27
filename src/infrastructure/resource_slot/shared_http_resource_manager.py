@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import ExitStack
 from dataclasses import dataclass
 from http import HTTPStatus
 
@@ -58,6 +59,63 @@ class SharedHttpResourceManager:
 
         self._logger = logger
 
+    def build_outbound_http_clients(
+        self,
+        settings: ApplicationSettings,
+    ) -> tuple[
+        SharedHttpClient,
+        SharedAsyncHttpClient | None,
+        RuntimeResourceState,
+        RuntimeResourceState,
+    ]:
+        """按 outbound_http_client 配置切片构建出站同步/异步 HTTP 客户端。"""
+
+        outbound_http_client = settings.runtime.web.outbound_http_client
+        sync_http_detail = (
+            outbound_http_client.detail
+            if isinstance(outbound_http_client.detail, SyncHttpClientDetail)
+            else None
+        )
+        with ExitStack() as cleanup:
+            http_client = SharedHttpClient(sync_http_detail)
+            cleanup.callback(http_client.close)
+            async_http_client: SharedAsyncHttpClient | None = None
+            if outbound_http_client.header.mode == OutboundHttpClientMode.ASYNC_HTTP:
+                async_http_detail = outbound_http_client.detail
+                if not isinstance(async_http_detail, AsyncHttpClientDetail):
+                    raise HttpFaultException(
+                        status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                        error_code=CoreErrorCode.CONFIG_INVALID,
+                        message="异步 HTTP 客户端配置无效。",
+                    )
+                async_http_client = SharedAsyncHttpClient(async_http_detail)
+                cleanup.callback(async_http_client.close_sync)
+            http_state = RuntimeResourceState(
+                resource_name=RESOURCE_HTTP_CLIENT,
+                status=RuntimeResourceStatus.READY,
+            )
+            async_http_state = RuntimeResourceState(
+                resource_name=RESOURCE_ASYNC_HTTP_CLIENT,
+                status=(
+                    RuntimeResourceStatus.READY
+                    if async_http_client is not None
+                    else RuntimeResourceStatus.STOPPED
+                ),
+            )
+            cleanup.pop_all()
+        return http_client, async_http_client, http_state, async_http_state
+
+    def build_request_execution_bridge(
+        self,
+        settings: ApplicationSettings,
+    ) -> RequestExecutionBridge:
+        """按 request_execution 配置切片构建请求执行桥接器。"""
+
+        return RequestExecutionBridge(
+            envelope=settings.runtime.web.request_execution,
+            logger=self._logger,
+        )
+
     def build_resource_set(self, settings: ApplicationSettings) -> SharedHttpResourceSet:
         """
         构建共享 HTTP 资源集合。
@@ -68,44 +126,51 @@ class SharedHttpResourceManager:
         :rtype: SharedHttpResourceSet
         """
 
-        outbound_http_client = settings.runtime.web.outbound_http_client
-        sync_http_detail = (
-            outbound_http_client.detail
-            if isinstance(outbound_http_client.detail, SyncHttpClientDetail)
-            else None
-        )
-        http_client = SharedHttpClient(sync_http_detail)
-        async_http_client: SharedAsyncHttpClient | None = None
-        if outbound_http_client.header.mode == OutboundHttpClientMode.ASYNC_HTTP:
-            async_http_detail = outbound_http_client.detail
-            if not isinstance(async_http_detail, AsyncHttpClientDetail):
-                raise HttpFaultException(
-                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-                    error_code=CoreErrorCode.CONFIG_INVALID,
-                    message="异步 HTTP 客户端配置无效。",
-                )
-            async_http_client = SharedAsyncHttpClient(async_http_detail)
-        request_execution_bridge = RequestExecutionBridge(
-            envelope=settings.runtime.web.request_execution,
-            logger=self._logger,
-        )
+        (
+            http_client,
+            async_http_client,
+            http_state,
+            async_http_state,
+        ) = self.build_outbound_http_clients(settings)
+        try:
+            request_execution_bridge = self.build_request_execution_bridge(settings)
+        except Exception:
+            self.close_outbound_http_clients(
+                http_client=http_client,
+                async_http_client=async_http_client,
+            )
+            raise
         return SharedHttpResourceSet(
             http_client=http_client,
             async_http_client=async_http_client,
             request_execution_bridge=request_execution_bridge,
-            http_state=RuntimeResourceState(
-                resource_name=RESOURCE_HTTP_CLIENT,
-                status=RuntimeResourceStatus.READY,
-            ),
-            async_http_state=RuntimeResourceState(
-                resource_name=RESOURCE_ASYNC_HTTP_CLIENT,
-                status=(
-                    RuntimeResourceStatus.READY
-                    if async_http_client is not None
-                    else RuntimeResourceStatus.STOPPED
-                ),
-            ),
+            http_state=http_state,
+            async_http_state=async_http_state,
         )
+
+    def close_outbound_http_clients(
+        self,
+        *,
+        http_client: SharedHttpClient | None,
+        async_http_client: SharedAsyncHttpClient | None,
+    ) -> None:
+        """关闭出站同步与异步 HTTP 客户端。"""
+
+        try:
+            if async_http_client is not None:
+                async_http_client.close_sync()
+        finally:
+            if http_client is not None:
+                http_client.close()
+
+    def close_request_execution_bridge(
+        self,
+        request_execution_bridge: RequestExecutionBridge | None,
+    ) -> None:
+        """关闭请求执行桥接器。"""
+
+        if request_execution_bridge is not None:
+            request_execution_bridge.close()
 
     def close_resource_set(self, resource_set: SharedHttpResourceSet) -> None:
         """
@@ -117,7 +182,10 @@ class SharedHttpResourceManager:
         :rtype: None
         """
 
-        resource_set.request_execution_bridge.close()
-        if resource_set.async_http_client is not None:
-            resource_set.async_http_client.close_sync()
-        resource_set.http_client.close()
+        try:
+            self.close_request_execution_bridge(resource_set.request_execution_bridge)
+        finally:
+            self.close_outbound_http_clients(
+                http_client=resource_set.http_client,
+                async_http_client=resource_set.async_http_client,
+            )

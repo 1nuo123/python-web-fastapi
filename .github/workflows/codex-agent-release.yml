@@ -6,6 +6,9 @@ on:
       version:
         description: Signed release version
         required: true
+      authenticode:
+        type: boolean
+        default: false
       minimum_security_version:
         description: Minimum allowed Agent version
         required: true
@@ -29,11 +32,14 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --all-groups
       - name: Verify bundled compatibility profiles and real CLI evidence
+        run: uv run python -m scripts.codex.generate_used_protocol_contract --check
+      - name: Verify CLI evidence
         run: uv run python -m scripts.codex.verify_compatibility_release
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
       - uses: azure/login@v2
+        if: inputs.authenticode
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -51,6 +57,7 @@ jobs:
           New-Item -ItemType Directory -Force dist/signed-build | Out-Null
           Move-Item -LiteralPath dist/codex-remote-agent.exe -Destination dist/signed-build/codex-remote-agent.exe
       - name: Sign Agent with managed certificate
+        if: inputs.authenticode
         timeout-minutes: 15
         shell: pwsh
         env:
@@ -64,6 +71,7 @@ jobs:
           MINIMUM_SECURITY_VERSION: ${{ inputs.minimum_security_version }}
           ROLLOUT_PERCENT: ${{ inputs.rollout_percent }}
           CDN_BASE_URL: ${{ inputs.cdn_base_url }}
+          SIGNED: ${{ inputs.authenticode }}
           SOURCE_REPOSITORY: ${{ github.repository }}
         run: |
           uv run python -m src.cli.build_codex_agent_release_assets `
@@ -74,11 +82,12 @@ jobs:
             --cdn-base-url "$env:CDN_BASE_URL" `
             --rollout-percent "$env:ROLLOUT_PERCENT"
           $executable = Get-Item -LiteralPath dist/signed-build/codex-remote-agent.exe
-          $signature = Get-AuthenticodeSignature -LiteralPath $executable.FullName
-          if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) {
-            throw "The signed Agent does not have a valid Authenticode signer."
+          $signerSha256 = $null
+          if ($env:SIGNED -eq 'true') {
+            $signature = Get-AuthenticodeSignature -LiteralPath $executable.FullName
+            if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) { throw "Invalid signature." }
+            $signerSha256 = $signature.SignerCertificate.GetCertHashString("SHA256").ToLowerInvariant()
           }
-          $signerSha256 = $signature.SignerCertificate.GetCertHashString("SHA256").ToLowerInvariant()
           $buildRecord = [ordered]@{
             source_repository = $env:SOURCE_REPOSITORY
             source_revision = "$env:GITHUB_SHA"

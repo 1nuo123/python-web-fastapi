@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +21,7 @@ WORKTREE_MAXIMUM_DISK_WATERMARK_PERCENT: Final = 99
 WORKTREE_MAXIMUM_PERCENT: Final = 100
 WORKTREE_KEY_MAXIMUM_LENGTH: Final = 128
 WORKTREE_THREAD_ID_MAXIMUM_LENGTH: Final = 256
+WORKTREE_ROOT_INDEX_SCHEMA_VERSION: Final = "1.0"
 
 
 class WorktreeLifecycleState(StrEnum):
@@ -144,3 +145,33 @@ class GitWorktreeBindRequest(BaseModel):
     workspace_key: str = Field(min_length=1, max_length=WORKTREE_KEY_MAXIMUM_LENGTH)
     worktree_id: str = Field(min_length=1, max_length=WORKTREE_KEY_MAXIMUM_LENGTH)
     thread_id: str = Field(min_length=1, max_length=WORKTREE_THREAD_ID_MAXIMUM_LENGTH)
+
+
+class PendingWorktreeRecord(BaseModel):
+    """创建完成但尚未与上游 thread 终态绑定的受管工作树登记项。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    workspace_key: str = Field(min_length=1, max_length=WORKTREE_KEY_MAXIMUM_LENGTH)
+    managed_root: Path
+    path: Path
+    created_at: datetime
+
+
+class WorktreeRootIndex(BaseModel):
+    """持久化的工作区受管根登记表与预绑定工作树索引。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["codex_worktree_root_index"] = "codex_worktree_root_index"
+    schema_version: Literal["1.0"] = WORKTREE_ROOT_INDEX_SCHEMA_VERSION
+    workspace_managed_roots: dict[str, tuple[Path, ...]] = Field(default_factory=dict)
+    pending_worktrees: dict[str, PendingWorktreeRecord] = Field(default_factory=dict)
+
+
+class WorktreeRootIndexStorePort(Protocol):
+    """受管工作树根与预绑定记录的原子索引存储端口。"""
+
+    def load_index(self) -> WorktreeRootIndex: ...
+
+    def save_index(self, index: WorktreeRootIndex) -> None: ...

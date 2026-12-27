@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from src.api.evidence import public_contract_snapshot_builder
-from src.api.evidence.public_contract_snapshot_builder import (
+from scripts.evidence import public_contract_snapshot_builder, workspace_audit_catalog_builder
+from scripts.evidence.public_contract_snapshot_builder import (
     PublicContractComparison,
     PublicContractSnapshot,
     PublicContractSnapshotBuilder,
 )
-from src.infrastructure.evidence import workspace_audit_catalog_builder
-from src.infrastructure.evidence.workspace_audit_catalog_builder import (
+from scripts.evidence.workspace_audit_catalog_builder import (
     FindingRelationCatalog,
     ModuleReviewIndex,
     WorkspaceAuditCatalogBuilder,

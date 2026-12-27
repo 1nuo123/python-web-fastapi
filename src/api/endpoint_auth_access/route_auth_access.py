@@ -20,12 +20,7 @@ from src.api.endpoint_auth_access.contract_auth_access import (
     UserRegistrationPayload,
     UserRegistrationRequest,
 )
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.application.issue_access_token_usecase import CredentialInput
 from src.application.issue_step_up_grant_usecase import IssueStepUpGrantUsecase
 from src.application.refresh_access_token_usecase import RefreshTokenInput
@@ -628,16 +623,12 @@ class AuthAccessBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.AUTH_ACCESS.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供鉴权访问模块信封。
+        提供鉴权访问模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=AuthAccessRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=AuthAccessRouteCatalog().router,
         )

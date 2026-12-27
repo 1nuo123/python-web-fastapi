@@ -5,6 +5,7 @@ import time
 
 import httpx
 
+from scripts.codex.acceptance._support import build_tls_ssl_context, wait_until
 from test.fixtures.codex_device_authorization_test_support import (
     CodexDeviceAuthorizationTestSupport as DeviceSupport,
 )
@@ -13,8 +14,6 @@ from test.fixtures.codex_device_authorization_test_support import (
 async def activate_connected_host(
     settings, runtime, boundary, report, task, *, activate_callback=None
 ):
-    from scripts.codex.acceptance.windows_connection import until
-
     host_id = settings.agent.host_id
 
     # Presence exists only after a genuine hello, independent of execution qualification.
@@ -40,7 +39,7 @@ async def activate_connected_host(
     boundary.hello_delays = [12.0]
     closes_before = len(boundary.closed)
     first.close(1012, "acceptance_reconnect")
-    await until(
+    await wait_until(
         lambda: any(x["reason"] == "hello_timeout" for x in boundary.closed[closes_before:]),
         task=task,
     )
@@ -50,7 +49,7 @@ async def activate_connected_host(
     def activate():
         with httpx.Client(
             base_url=settings.agent.control_plane_api_url,
-            verify=str(settings.agent.ca_certificate_path),
+            verify=build_tls_ssl_context(settings.agent.ca_certificate_path),
             trust_env=False,
             timeout=30,
         ) as browser:
@@ -92,20 +91,21 @@ async def activate_connected_host(
 
 
 async def handshake_recovery(channel, runtime, boundary, report, task, candidate):
-    from scripts.codex.acceptance.windows_connection import until
-
-    await until(lambda: channel._healthy_connection, timeout=40, task=task)
-    instance = channel._supervisor.handle.instance_id
-    epoch = channel._connection_epoch
+    await wait_until(lambda: channel._healthy_connection, timeout=40, task=task)
+    instance = channel.app_server_coordinator.supervisor.handle.instance_id
+    epoch = channel.generation_fence.connection_epoch
     # A six-second hello must succeed on its first attempt, not consume another ticket.
     before = len(boundary.websocket_peers)
     boundary.hello_delays = [6.0]
     lease = await runtime.connection_registry.read(channel._settings.agent.host_id)
     started = time.monotonic()
     lease.close(1012, "acceptance_delay")
-    await until(lambda: channel._connection_ready and channel._connection_epoch != epoch, task=task)
+    await wait_until(
+        lambda: channel._connection_ready and channel.generation_fence.connection_epoch != epoch,
+        task=task,
+    )
     elapsed = time.monotonic() - started
-    same = channel._supervisor.handle.instance_id == instance
+    same = channel.app_server_coordinator.supervisor.handle.instance_id == instance
     attempts = len(boundary.websocket_peers) - before
     report["recovery_seconds"] = [elapsed]
     report["execution_misstops"] = int(not same)
@@ -121,17 +121,17 @@ async def handshake_recovery(channel, runtime, boundary, report, task, candidate
     # Exercise the parent deadline: ticket=12s + hello=9s exceeds total=20s,
     # while each individual handshake stage remains below its own budget.
     if not candidate:
-        epoch = channel._connection_epoch
+        epoch = channel.generation_fence.connection_epoch
         boundary.delay_next_ticket = 12.0
         boundary.hello_delays = [9.0]
         lease = await runtime.connection_registry.read(channel._settings.agent.host_id)
         lease.close(1012, "acceptance_deadline")
-        await until(
-            lambda: channel._connection_ready and channel._connection_epoch != epoch,
+        await wait_until(
+            lambda: channel._connection_ready and channel.generation_fence.connection_epoch != epoch,
             timeout=75,
             task=task,
         )
-        assert channel._supervisor.handle.instance_id == instance
+        assert channel.app_server_coordinator.supervisor.handle.instance_id == instance
         report["scenarios"].append(
             {"name": "total setup deadline preserves valid execution across retry", "passed": True}
         )

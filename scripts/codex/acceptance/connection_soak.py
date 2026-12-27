@@ -38,7 +38,7 @@ async def run_connection_soak(channel, *, runtime, run_task, report, output, sec
     resource_samples = deque(maxlen=120)
     peak_tasks = 0
     peak_queue_bytes = 0
-    first = channel._supervisor.handle
+    first = channel.app_server_coordinator.supervisor.handle
     host_id = channel._settings.agent.host_id
     report.update(
         {
@@ -186,18 +186,18 @@ async def run_connection_soak(channel, *, runtime, run_task, report, output, sec
                 last_sample = time.monotonic()
                 persist()
             if now >= next_disconnect:
-                epoch = channel._connection_epoch
-                instance = channel._supervisor.handle.instance_id
+                epoch = channel.generation_fence.connection_epoch
+                instance = channel.app_server_coordinator.supervisor.handle.instance_id
                 lease = await runtime.connection_registry.read(host_id)
                 fault_started = time.monotonic()
                 lease.close(1012, "acceptance_soak_recovery")
                 async with asyncio.timeout(45):
-                    while not (channel._connection_ready and channel._connection_epoch != epoch):
+                    while not (channel._connection_ready and channel.generation_fence.connection_epoch != epoch):
                         await asyncio.sleep(0.1)
                 duration = time.monotonic() - fault_started
                 recoveries.append(duration)
                 injected_seconds += duration
-                assert channel._supervisor.handle.instance_id == instance
+                assert channel.app_server_coordinator.supervisor.handle.instance_id == instance
                 next_disconnect = time.monotonic() + 600
                 last_sample = time.monotonic()
                 persist()

@@ -10,18 +10,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from src.api.dependency_context_accessor import DependencyContextAccessor
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.application.codex.list_hosts_usecase import ListAllCodexHostsUsecase
 from src.core.codex_contract.agent_release_manifest_contract import (
-    CodexAgentReleaseDistributionMode,
-    CodexAgentReleaseDownloadDetail,
     CodexAgentReleaseDownloadEnvelope,
-    CodexAgentReleaseManifestHeader,
 )
 from src.core.codex_contract.host_contract import CodexHostCollection
 from src.core.exception_contract.error_code_catalog_contract import SuccessCode
@@ -78,34 +70,14 @@ class CodexAdminRouteCatalog:
         """返回登录用户可用的 Agent 安装包及其发布清单入口。"""
 
         self._accessor.read_authenticated_principal(request)
-        settings = request.app.state.container.resource_mount.get_codex_control_runtime().settings
-        payload = CodexAgentReleaseDownloadEnvelope(
-            header=CodexAgentReleaseManifestHeader(),
-            detail=CodexAgentReleaseDownloadDetail(
-                version=settings.agent_release_version,
-                distribution_mode=settings.agent_release_distribution_mode,
-                artifact_sha256=settings.agent_release_artifact_sha256,
-                download_url=(
-                    settings.agent_release_download_url
-                    if settings.agent_release_available
-                    else None
-                ),
-                manifest_url=(
-                    settings.agent_release_manifest_url
-                    if settings.agent_release_available
-                    else None
-                ),
-                minimum_security_version=settings.agent_release_minimum_security_version,
-                automatic_updates_enabled=(
-                    settings.agent_release_distribution_mode
-                    is CodexAgentReleaseDistributionMode.VERIFIED
-                ),
-                source_repository=settings.agent_release_source_repository,
-                source_revision=settings.agent_release_source_revision,
-                source_dirty=settings.agent_release_source_dirty,
-            ),
+        runtime = request.app.state.container.resource_mount.get_codex_control_runtime()
+        service = runtime.release_catalog
+        detail = await service.get_current(service.channel)
+        return self._response(
+            request,
+            CodexAgentReleaseDownloadEnvelope(detail=detail),
+            "暂无已验证发布" if detail is None else "Codex Agent 当前版本读取成功。",
         )
-        return self._response(request, payload, "Codex Agent当前版本读取成功。")
 
     def _read_host_usecase(self, request: Request) -> ListAllCodexHostsUsecase:
         runtime = request.app.state.container.resource_mount.get_codex_control_runtime()
@@ -130,12 +102,8 @@ class CodexAdminBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.CODEX_ADMIN.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=CodexAdminRouteCatalog().router,
-            ),
+    def provide(self) -> WebBundle:
+        return WebBundle(
+            module_name=self.module_name,
+            router=CodexAdminRouteCatalog().router,
         )

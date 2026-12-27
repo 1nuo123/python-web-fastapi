@@ -20,6 +20,7 @@ from src.api.endpoint_admin_identity.route_admin_identity_common import (
 )
 from src.api.testing.test_app_factory import TestAppFactory
 from src.application.admin.identity.shared.admin_identity_command import (
+    AdminAuditContext,
     AdminScopeUpdateCommand,
 )
 from src.application.ports.admin_identity_port import (
@@ -44,7 +45,7 @@ SCOPE_INTERFACE_NAME = "接口 scope"
 SCOPE_INTERFACE_UPDATED_NAME = "接口 scope 更新"
 
 
-class AdminScopeUpdateUsecaseSpy:
+class AdminScopeServiceSpy:
     """
     管理员 scope 更新用例测试替身。
     """
@@ -56,7 +57,9 @@ class AdminScopeUpdateUsecaseSpy:
 
         self.command: AdminScopeUpdateCommand | None = None
 
-    def execute(self, command: AdminScopeUpdateCommand) -> AdminScopeSnapshot:
+    def update_scope(
+        self, command: AdminScopeUpdateCommand, *, audit_context: AdminAuditContext
+    ) -> AdminScopeSnapshot:
         """
         记录路由传入的更新命令。
         """
@@ -215,8 +218,8 @@ class TestAdminScopeInterface:
         """
 
         app = TestAppFactory().create()
-        usecase_spy = AdminScopeUpdateUsecaseSpy()
-        app.state.container.update_admin_scope_usecase = usecase_spy
+        usecase_spy = AdminScopeServiceSpy()
+        app.state.container.admin_scope_service = usecase_spy
 
         with TestClient(app) as client:
             access_token = self._issue_admin_token(client)

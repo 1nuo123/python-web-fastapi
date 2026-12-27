@@ -28,6 +28,7 @@ class AuthScopeCode(StrEnum):
     AUTH_GRANT_ADMIN = "auth:grant_admin"
     SECURITY_MANAGE = "security:manage"
     SYSTEM_READ = "system:read"
+    SYSTEM_MANAGE = "system:manage"
     TASK_DISPATCH = "task:dispatch"
     CODEX_READ = "codex:read"
     CODEX_OPERATE = "codex:operate"

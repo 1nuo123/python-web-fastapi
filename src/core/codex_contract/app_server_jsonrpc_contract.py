@@ -89,9 +89,13 @@ class AppServerProtocolError(ValueError):
 class AppServerMessageTooLargeError(AppServerProtocolError):
     """App Server 单条 JSONL 消息超过 Agent 的固定容量边界。"""
 
-    def __init__(self, max_line_bytes: int) -> None:
-        super().__init__(f"App Server单条输出超过{max_line_bytes}字节上限。")
-        self.max_line_bytes = max_line_bytes
+    def __init__(self, max_line_bytes: int | str) -> None:
+        if isinstance(max_line_bytes, int):
+            super().__init__(f"App Server单条输出超过{max_line_bytes}字节上限。")
+            self.max_line_bytes = max_line_bytes
+        else:
+            super().__init__(max_line_bytes)
+            self.max_line_bytes = 0
 
 
 class AppServerClientStoppedError(ConnectionError):

@@ -1,9 +1,10 @@
-"""Agent WSS 产品协议会话入口。"""
+"""Agent WSS 产品协议 v2 会话入口。"""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final, cast
 from uuid import UUID, uuid4
@@ -16,14 +17,12 @@ from src.application.ports.codex_agent_revocation_signal_port import (
 from src.core.codex_contract.agent_content_contract import AgentContentBudgets
 from src.core.codex_contract.agent_device_auth_contract import AgentDevicePrincipal
 from src.core.codex_contract.agent_protocol_contract import (
-    CODEX_AGENT_PROTOCOL_VERSION,
     AgentConversationSnapshotDetail,
     CodexAgentApprovalOpened,
     CodexAgentCommandAck,
     CodexAgentCommandResult,
     CodexAgentHeartbeat,
     CodexAgentHello,
-    CodexAgentHelloAck,
     CodexAgentRealtimeEvent,
     CodexAgentStateSnapshot,
     CodexAgentWorkspaceSnapshot,
@@ -38,6 +37,8 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentCommandResultV2Detail,
     AgentCommandV2Detail,
     AgentContentReadCommandResult,
+    AgentContractHelloAckV2Detail,
+    AgentContractHelloV2Detail,
     AgentDiffChangedEventDetail,
     AgentEventAckV2Detail,
     AgentEventBatchV2Detail,
@@ -48,7 +49,7 @@ from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentGapEventDetail,
     AgentHeartbeatV2Detail,
     AgentHelloAckV2Detail,
-    AgentHelloV2Detail,
+    AgentHelloFields,
     AgentItemChangedEventDetail,
     AgentItemDeltaEventDetail,
     AgentPlanChangedEventDetail,
@@ -69,11 +70,15 @@ from src.core.codex_contract.app_server_product_contract import (
     AppServerUserMessageItem,
 )
 from src.core.codex_contract.app_server_schema_manifest_contract import (
-    AppServerCapabilityCode,
-    AppServerMethodName,
     AppServerNotificationName,
 )
+from src.core.codex_contract.app_server_used_contract import (
+    AppServerContractEvaluation,
+    CodexCommandAuthorization,
+    CodexCompatibilityState,
+)
 from src.core.codex_contract.approval_contract import CodexApprovalKind
+from src.core.codex_contract.codex_runtime_contract import CodexRuntimeSettings
 from src.core.codex_contract.connection_session_contract import (
     CodexConnectionFrame,
     CodexConnectionPresenceExpiredError,
@@ -86,19 +91,15 @@ from src.core.codex_contract.presence_contract import (
     CodexHostPresence,
     CodexHostPresenceOwner,
 )
-from src.domain.codex.agent_command_policy import AGENT_COMMAND_METHODS
+from src.core.codex_contract.product_command_contract import CodexProductCommandCatalog
 from src.domain.codex.codex_compatibility_policy import (
     CodexCompatibilityDecision,
     CodexCompatibilityPolicy,
-    CodexCompatibilityReason,
-    CodexCompatibilityResult,
-    CodexCompatibilityTuple,
     CodexConnectionCompatibilityTuple,
 )
 from src.infrastructure.codex.agent_protocol_codec import (
+    AgentCommandV2Mapper,
     AgentProtocolCodecRegistry,
-    AgentV1MessageType,
-    AgentV1Payload,
     DecodedAgentProtocolMessage,
 )
 from src.infrastructure.codex.codex_active_host_service import CodexActiveHostService
@@ -134,12 +135,12 @@ AgentEventBatchObserver = Callable[
 AgentApprovalObserver = Callable[[CodexAgentApprovalOpened, AgentDevicePrincipal], Awaitable[None]]
 AgentDisconnectObserver = Callable[[UUID, AgentDevicePrincipal, datetime], Awaitable[None]]
 AgentCompatibilityObserver = Callable[
-    [UUID, AgentDevicePrincipal, CodexCompatibilityResult], Awaitable[None]
+    [UUID, AgentDevicePrincipal, CodexCommandAuthorization], Awaitable[None]
 ]
 
 
 class CodexAgentGatewayHandler:
-    """协商 v1/v2，校验兼容 tuple，并分派强类型消息。"""
+    """校验 v2 兼容 tuple，并向内部规范模型分派强类型消息。"""
 
     def __init__(
         self,
@@ -153,6 +154,9 @@ class CodexAgentGatewayHandler:
         connection_registry: CodexConnectionRegistry,
         actor_registry: CodexHostActorRegistry,
         compatibility_policy: CodexCompatibilityPolicy,
+        contract_evaluation: bool = False,
+        policy_provider: Callable[[], CodexRuntimeSettings],
+        scope_provider: Callable[[], frozenset[str]],
         heartbeat_seconds: int,
         event_cursor_store: CodexAgentEventCursorStore,
         revocation_generation: int = 0,
@@ -182,6 +186,13 @@ class CodexAgentGatewayHandler:
         self._connection_registry = connection_registry
         self._actor_registry = actor_registry
         self._compatibility_policy = compatibility_policy
+        self._policy_provider = policy_provider
+        self._scope_provider = scope_provider
+        self._authorization: CodexCommandAuthorization | None = None
+        self._evaluation: AppServerContractEvaluation | None = None
+        self._contract_trusted = False
+        self._policy_lock = asyncio.Lock()
+        self._authorized_versions: tuple[str, frozenset[str]] | None = None
         self._heartbeat_seconds = heartbeat_seconds
         self._execution_lease_seconds = execution_lease_seconds
         self._history_windows = history_windows
@@ -206,8 +217,11 @@ class CodexAgentGatewayHandler:
         self._approval_observer = approval_observer or self._ignore_approval
         self._disconnect_observer = disconnect_observer or self._ignore_disconnect
         self._compatibility_observer = compatibility_observer or self._ignore_compatibility
-        self._codec = AgentProtocolCodecRegistry(bounded_content=content_budgets is not None)
+        self._codec = AgentProtocolCodecRegistry(
+            bounded_content=content_budgets is not None, contract_evaluation=contract_evaluation
+        )
         self._lease: CodexConnectionLease | None = None
+        self._allowed_commands: frozenset[str] = frozenset()
         self._agent_event_epoch: UUID | None = None
         self._last_event_seq = 0
         self._presence: CodexHostPresence | None = None
@@ -227,7 +241,7 @@ class CodexAgentGatewayHandler:
         frame: CodexConnectionFrame,
         sender: CodexOutboundFrameSenderPort,
     ) -> None:
-        """解码并处理一帧 Agent 产品协议。"""
+        """解码并处理一帧 Agent v2 产品协议。"""
 
         decoded = self._codec.decode(frame)
         if self._lease is None:
@@ -236,14 +250,11 @@ class CodexAgentGatewayHandler:
             return
         if decoded.protocol_version != self._lease.protocol_version:
             raise ValueError("Agent连接协商后不得切换协议版本。")
-        if decoded.v2 is not None:
-            self._verify_bound_host(decoded.v2.header.host_id)
-            self._verify_bound_key(decoded.v2.header.key_id)
-            if isinstance(
-                decoded.v2.detail, (AgentHeartbeatV2Detail, AgentExecutionStoppedV2Detail)
-            ):
-                await self._accept_v2(decoded.v2.detail, sender)
-                return
+        self._verify_bound_host(decoded.v2.header.host_id)
+        self._verify_bound_key(decoded.v2.header.key_id)
+        if isinstance(decoded.v2.detail, (AgentHeartbeatV2Detail, AgentExecutionStoppedV2Detail)):
+            await self._accept_v2(decoded.v2.detail, sender)
+            return
         self._enqueue_business(
             decoded, sender, encoded_bytes=len(frame.model_dump_json().encode("utf-8"))
         )
@@ -259,11 +270,11 @@ class CodexAgentGatewayHandler:
         *,
         encoded_bytes: int | None = None,
     ) -> None:
-        model = message if isinstance(message, CodexAgentHeartbeat) else message.v2 or message.v1
+        model = message if isinstance(message, CodexAgentHeartbeat) else message.v2
         size = (
             encoded_bytes
             if encoded_bytes is not None
-            else (len(model.model_dump_json().encode("utf-8")) if model is not None else 0)
+            else len(model.model_dump_json().encode("utf-8"))
         )
         if self._business_bytes + size > self._business_queue_max_bytes:
             raise CodexConnectionSlowConsumerError("Agent业务处理字节容量已满。")
@@ -282,12 +293,8 @@ class CodexAgentGatewayHandler:
                     continue
                 if isinstance(message, CodexAgentHeartbeat):
                     await self._heartbeat_observer(message, self._principal)
-                elif message.v1 is not None:
-                    await self._accept_v1(message.v1.message_type, message.v1.payload)
-                elif message.v2 is not None:
-                    await self._accept_v2(message.v2.detail, sender)
                 else:
-                    raise ValueError("Agent协议解码结果为空。")
+                    await self._accept_v2(message.v2.detail, sender)
             finally:
                 self._business_bytes -= size
                 self._business_queue.task_done()
@@ -321,58 +328,15 @@ class CodexAgentGatewayHandler:
         decoded: DecodedAgentProtocolMessage,
         sender: CodexOutboundFrameSenderPort,
     ) -> None:
-        if decoded.v1 is not None:
-            if decoded.v1.message_type != AgentV1MessageType.HELLO or not isinstance(
-                decoded.v1.payload, CodexAgentHello
-            ):
-                raise ValueError("Agent连接首帧必须是hello。")
-            await self._accept_v1_hello(decoded.v1.payload, sender)
-            return
-        if decoded.v2 is None or not isinstance(decoded.v2.detail, AgentHelloV2Detail):
+        if not isinstance(decoded.v2.detail, AgentHelloFields):
             raise ValueError("Agent连接首帧必须是v2 hello。")
         self._verify_bound_host(decoded.v2.header.host_id)
         self._verify_bound_key(decoded.v2.header.key_id)
         await self._accept_v2_hello(decoded.v2.detail, sender)
 
-    async def _accept_v1_hello(
-        self,
-        hello: CodexAgentHello,
-        sender: CodexOutboundFrameSenderPort,
-    ) -> None:
-        if self._active_host is not None:
-            raise PermissionError("旧版 Agent 不支持账号执行租约，请安装新版。")
-        self._verify_bound_host(hello.host_id)
-        if hello.agent_protocol_version != CODEX_AGENT_PROTOCOL_VERSION:
-            raise ValueError("Agent v1协议版本不兼容。")
-        compatibility = self._evaluate_connection(
-            codex_version=hello.codex_version,
-            protocol_version=hello.agent_protocol_version,
-            schema_digest=hello.app_server_schema_digest,
-            capabilities=self._read_v1_capabilities(hello),
-        )
-        decision = compatibility.decision
-        await self._hello_observer(hello, self._principal)
-        await self._compatibility_observer(hello.host_id, self._principal, compatibility)
-        lease = await self._register(
-            hello.host_id,
-            sender,
-            protocol_version=CodexConnectionProtocolVersion.V1,
-            decision=decision,
-        )
-        await sender.send(
-            self._codec.encode_v1(
-                AgentV1MessageType.HELLO_ACK,
-                CodexAgentHelloAck(
-                    host_id=hello.host_id,
-                    connection_epoch=lease.epoch,
-                    heartbeat_seconds=self._heartbeat_seconds,
-                ),
-            )
-        )
-
     async def _accept_v2_hello(
         self,
-        hello: AgentHelloV2Detail,
+        hello: AgentHelloFields,
         sender: CodexOutboundFrameSenderPort,
     ) -> None:
         if self._active_host is not None and (
@@ -380,35 +344,26 @@ class CodexAgentGatewayHandler:
         ):
             raise PermissionError("Agent 不支持账号执行租约，请安装新版 Agent。")
         host_id = UUID(self._principal.host_id)
-        compatibility = self._evaluate_connection(
-            codex_version=hello.codex_version,
-            protocol_version=CodexConnectionProtocolVersion.V2.value,
-            schema_digest=hello.app_server_schema_digest,
-            capabilities=frozenset(item.code for item in hello.capabilities),
+        self._evaluation = self._evaluate_connection(hello)
+        active = self._active_host is None or await self._active_host.permits(
+            self._principal.owner_subject_id, host_id
         )
-        if hello.app_server_state == "unavailable":
-            self._allowed_commands = frozenset()
-            # 版本不符时 Agent 不启动 App Server，保留可操作的升级原因。
-            if compatibility.reason not in {
-                CodexCompatibilityReason.VERSION_BELOW_MINIMUM,
-                CodexCompatibilityReason.UNKNOWN_VERSION_READ_ONLY,
-                CodexCompatibilityReason.MANIFEST_NOT_APPROVED,
-                CodexCompatibilityReason.AGENT_PROTOCOL_NOT_SUPPORTED,
-            }:
-                compatibility = CodexCompatibilityResult(
-                    decision=CodexCompatibilityDecision.BLOCKED,
-                    reason=CodexCompatibilityReason.RUNTIME_UNAVAILABLE,
-                )
-        decision = compatibility.decision
+        compatibility = await self._authorize(active)
+        decision = (
+            CodexCompatibilityDecision.BLOCKED
+            if compatibility.state == CodexCompatibilityState.SAVED_DATA_ONLY
+            else CodexCompatibilityDecision.COMPATIBLE
+        )
         if self._content_budgets is not None:
-            if not isinstance(hello, AgentBoundedHelloV2Detail):
+            if (
+                not isinstance(hello, (AgentBoundedHelloV2Detail, AgentContractHelloV2Detail))
+                or hello.content_budgets is None
+            ):
                 raise ValueError("有界连接必须声明接收能力。")
             self._content_budgets = self._content_budgets.intersect(hello.content_budgets)
             if isinstance(sender, CodexDuplexConnectionSession):
                 sender.restrict_message_limit(self._content_budgets.max_receive_message_bytes)
-            if self._allowed_commands is not None and "thread.read" in self._allowed_commands:
-                self._allowed_commands = self._allowed_commands | {"content.read"}
-        legacy_hello = CodexAgentHello(
+        internal_hello = CodexAgentHello(
             host_id=host_id,
             agent_version=hello.agent_version,
             codex_version=hello.codex_version,
@@ -451,22 +406,44 @@ class CodexAgentGatewayHandler:
             host_id=host_id,
             event_epoch=hello.agent_event_epoch,
         )
-        await self._hello_observer(legacy_hello, self._principal)
-        await self._compatibility_observer(host_id, self._principal, compatibility)
+        if lease.disconnected.is_set():
+            raise ConnectionError("Agent握手已被新连接接管。")
+        await self._hello_observer(internal_hello, self._principal)
+        await self._publish_authorization(compatibility)
+        hello_ack_detail: (
+            AgentHelloAckV2Detail | AgentBoundedHelloAckV2Detail | AgentContractHelloAckV2Detail
+        )
+        if self._content_budgets is not None:
+            hello_ack_detail = AgentBoundedHelloAckV2Detail(
+                content_budgets=self._content_budgets,
+                connection_epoch=lease.epoch,
+                heartbeat_seconds=self._heartbeat_seconds,
+                revocation_generation=self._revocation_generation,
+                acknowledged_event_epoch=hello.agent_event_epoch,
+                after_seq=self._last_event_seq,
+            )
+        else:
+            hello_ack_detail = AgentHelloAckV2Detail(
+                connection_epoch=lease.epoch,
+                heartbeat_seconds=self._heartbeat_seconds,
+                revocation_generation=self._revocation_generation,
+                acknowledged_event_epoch=hello.agent_event_epoch,
+                after_seq=self._last_event_seq,
+            )
+        if isinstance(hello, AgentContractHelloV2Detail):
+            settings = self._policy_provider()
+            hello_ack_detail = AgentContractHelloAckV2Detail(
+                **hello_ack_detail.model_dump(exclude={"kind"}),
+                minimum_codex_version=settings.minimum_codex_version,
+                blocked_codex_versions=tuple(sorted(settings.blocked_codex_versions)),
+                digest_trusted=self._contract_trusted,
+                allowed_commands=tuple(sorted(self._allowed_commands)),
+            )
         await sender.send(
             self._codec.encode_v2(
                 host_id=host_id,
                 message_id=uuid4(),
-                detail=(
-                    AgentBoundedHelloAckV2Detail if self._content_budgets else AgentHelloAckV2Detail
-                )(
-                    **({"content_budgets": self._content_budgets} if self._content_budgets else {}),
-                    connection_epoch=lease.epoch,
-                    heartbeat_seconds=self._heartbeat_seconds,
-                    revocation_generation=self._revocation_generation,
-                    acknowledged_event_epoch=hello.agent_event_epoch,
-                    after_seq=self._last_event_seq,
-                ),
+                detail=hello_ack_detail,
             )
         )
         await self._send_execution_lease(sender, hello.lease_request_id)
@@ -478,6 +455,9 @@ class CodexAgentGatewayHandler:
             return
         state = await self._active_host.reconcile(self._principal.owner_subject_id)
         host_id = UUID(self._principal.host_id)
+        active = not self._revoking and state.active_host_id == host_id
+        async with self._policy_lock:
+            await self._publish_authorization(await self._authorize(active))
         if self._revoking:
             self._stop_generation = state.version
         await sender.send(
@@ -506,6 +486,7 @@ class CodexAgentGatewayHandler:
                 sender,
                 self._active_host,
                 self._principal,
+                allowed_commands=self._commands_for_send,
                 bounded_content=self._content_budgets is not None,
             )
             if self._active_host is not None
@@ -520,6 +501,7 @@ class CodexAgentGatewayHandler:
             protocol_version=protocol_version,
             compatibility_decision=decision,
             allowed_commands=self._allowed_commands,
+            on_policy_reload=self.refresh_policy,
             history_windows=self._history_windows,
             content_budgets=self._content_budgets,
             on_revoke=lambda: self._revoke_execution(sender),
@@ -542,84 +524,125 @@ class CodexAgentGatewayHandler:
             # 停止确认丢失时仍关闭旧资格；由 active-host 的完整许可期限收尾。
             return
 
-    def _evaluate_connection(
-        self,
-        *,
-        codex_version: str | None,
-        protocol_version: str,
-        schema_digest: str | None,
-        capabilities: frozenset[AppServerCapabilityCode],
-    ) -> CodexCompatibilityResult:
-        result = self._compatibility_policy.evaluate_connection(
-            CodexConnectionCompatibilityTuple(
-                codex_version=codex_version,
-                agent_protocol_version=protocol_version,
-                app_server_schema_digest=schema_digest,
-                capabilities=capabilities,
+    def _evaluate_connection(self, hello: AgentHelloFields) -> AppServerContractEvaluation:
+        policy = self._compatibility_policy
+        contract = policy.contract
+        if not contract:
+            raise ValueError("控制面未加载产品契约。")
+        codes = frozenset(c.code for c in hello.capabilities)
+        if isinstance(hello, AgentContractHelloV2Detail):
+            report = hello.contract_evaluation
+            if report.observed_codex_version != hello.codex_version:
+                raise ValueError("契约证据与 CLI 版本不一致。")
+            verified = frozenset(report.verified_capabilities)
+            digest = report.used_contract_digest
+            reasons = report.degradation_reasons
+            cap = report.evaluation_state
+            self._contract_trusted = digest in contract.accepted_digests and (
+                digest != contract.contract_digest
+                or report.evaluator_version == contract.evaluator_version
             )
-        )
-        if result.decision != CodexCompatibilityDecision.COMPATIBLE:
-            self._allowed_commands = frozenset()
-            return result
-        self._allowed_commands = frozenset(
-            command
-            for command, method in AGENT_COMMAND_METHODS.items()
-            if self._compatibility_policy.evaluate(
-                CodexCompatibilityTuple(
-                    codex_version=codex_version,
-                    agent_protocol_version=protocol_version,
-                    app_server_schema_digest=schema_digest,
-                    capabilities=capabilities,
-                    method=AppServerMethodName(method),
+            if not self._contract_trusted and digest == contract.contract_digest:
+                verified = frozenset()
+                reasons = ("contract.evaluator_untrusted",)
+        else:
+            legacy = policy.evaluate_connection(
+                CodexConnectionCompatibilityTuple(
+                    codex_version=hello.codex_version,
+                    agent_protocol_version=CodexConnectionProtocolVersion.V2.value,
+                    app_server_schema_digest=hello.app_server_schema_digest,
+                    capabilities=codes,
                 )
-            ).decision
-            == CodexCompatibilityDecision.COMPATIBLE
+            )
+            ok = legacy.decision == CodexCompatibilityDecision.COMPATIBLE
+            cap = (
+                CodexCompatibilityState.COMPATIBLE
+                if ok
+                else CodexCompatibilityState.SAVED_DATA_ONLY
+            )
+            verified = frozenset(m.capability_id for m in contract.methods) if ok else frozenset()
+            reasons = () if ok else (legacy.reason.value,)
+            digest = contract.contract_digest
+        if hello.app_server_state != "ready" or cap == CodexCompatibilityState.SAVED_DATA_ONLY:
+            verified = frozenset()
+            reasons = reasons or ("runtime_unavailable",)
+        elif cap == CodexCompatibilityState.ONLINE_READ_VERIFIED:
+            verified = verified - {"write_core"}
+        result = policy.from_capabilities(contract, verified, hello.codex_version, reasons)
+        allowed = {
+            p.command.value
+            for p in CodexProductCommandCatalog().build()
+            if p.required_capability in codes
+        }
+        if self._content_budgets is not None and "thread.read" in allowed:
+            allowed.add("content.read")
+        return replace(
+            result,
+            used_contract_digest=digest,
+            allowed_commands=result.allowed_commands.intersection(allowed),
         )
-        self._allowed_commands |= frozenset({"workspace.settings"})
-        if any(code.value.startswith("approval.") for code in capabilities):
-            self._allowed_commands |= frozenset({"approval.decision"})
+
+    def _commands_for_send(self) -> frozenset[str]:
+        # 热更通知到达时可能仍在等待租约或用户范围查询。
+        settings = self._policy_provider()
+        if self._revoking or self._authorized_versions != (
+            settings.minimum_codex_version,
+            settings.blocked_codex_versions,
+        ):
+            return frozenset()
+        return self._allowed_commands
+
+    async def _authorize(self, active: bool) -> CodexCommandAuthorization:
+        contract = self._compatibility_policy.contract
+        if self._evaluation is None or contract is None:
+            raise ValueError("缺少契约证据。")
+        scopes = await asyncio.to_thread(self._scope_provider)
+        settings = self._policy_provider()
+        result = self._compatibility_policy.resolve_allowed_commands(
+            self._evaluation,
+            accepted_digests=contract.accepted_digests,
+            minimum_codex_version=settings.minimum_codex_version,
+            blocked_codex_versions=settings.blocked_codex_versions,
+            user_scopes=scopes,
+            execution_lease_active=active,
+        )
+        self._authorized_versions = (
+            settings.minimum_codex_version,
+            settings.blocked_codex_versions,
+        )
+        self._allowed_commands = result.allowed_commands
+        if self._lease:
+            self._lease.allowed_commands = result.allowed_commands
         return result
 
-    async def _accept_v1(
-        self,
-        message_type: AgentV1MessageType,
-        payload: AgentV1Payload,
-    ) -> None:
-        if message_type == AgentV1MessageType.HEARTBEAT and isinstance(
-            payload, CodexAgentHeartbeat
-        ):
-            self._verify_bound_host(payload.host_id)
-            await self._heartbeat_observer(payload, self._principal)
-            return
-        if message_type == AgentV1MessageType.COMMAND_ACK and isinstance(
-            payload, CodexAgentCommandAck
-        ):
-            await self._accept_command_ack(payload)
-            return
-        if message_type == AgentV1MessageType.COMMAND_RESULT and isinstance(
-            payload, CodexAgentCommandResult
-        ):
-            await self._accept_command_result(payload)
-            return
-        if message_type == AgentV1MessageType.STATE_SNAPSHOT and isinstance(
-            payload, CodexAgentStateSnapshot
-        ):
-            self._verify_bound_host(payload.host_id)
-            await self._snapshot_observer(payload, self._principal)
-            return
-        if message_type == AgentV1MessageType.REALTIME_EVENT and isinstance(
-            payload, CodexAgentRealtimeEvent
-        ):
-            self._verify_bound_host(payload.host_id)
-            await self._event_observer(payload, self._principal)
-            return
-        if message_type == AgentV1MessageType.APPROVAL_OPENED and isinstance(
-            payload, CodexAgentApprovalOpened
-        ):
-            self._verify_bound_host(payload.host_id)
-            await self._approval_observer(payload, self._principal)
-            return
-        raise ValueError("Agent发送了不受支持的v1消息类型。")
+    async def _publish_authorization(self, result: CodexCommandAuthorization) -> None:
+        lease = self._lease
+        if lease and not lease.disconnected.is_set() and result != self._authorization:
+            await self._compatibility_observer(lease.host_id, self._principal, result)
+            self._authorization = result
+
+    async def refresh_policy(self) -> None:
+        async with self._policy_lock:
+            lease = self._lease
+            if lease is None or lease.disconnected.is_set():
+                return
+            active = self._active_host is None or await self._active_host.permits(
+                self._principal.owner_subject_id, lease.host_id
+            )
+            result = await self._authorize(active)
+            await self._publish_authorization(result)
+            # 心跳也会重算权限。以本次握手的结构证据为准，不能靠投影是否刚变化判断。
+            if result.state == CodexCompatibilityState.SAVED_DATA_ONLY and (
+                self._evaluation is not None
+                and (
+                    self._evaluation.state != CodexCompatibilityState.SAVED_DATA_ONLY
+                    or any(
+                        r in {"version.blocked", "version.below_minimum"}
+                        for r in self._evaluation.degradation_reasons
+                    )
+                )
+            ):
+                lease.close(1012, "server_restart")
 
     async def _accept_v2(
         self,
@@ -729,7 +752,7 @@ class CodexAgentGatewayHandler:
         if isinstance(payload, AgentThreadReadCommandResult):
             snapshot = payload.snapshot
             # 应用层历史读取优先消费此冻结产品快照，与实时 typed event
-            # 使用同一归一化路径；下方 legacy 字段仅服务 v1 兼容消费者。
+            # 使用同一归一化路径；下方兼容字段服务内部既有消费方。
             result["productThreadRead"] = cast(JsonValue, snapshot.model_dump(mode="json"))
             result[COMMAND_RESULT_THREAD_FIELD] = {
                 "id": snapshot.thread.thread_id,
@@ -825,8 +848,9 @@ class CodexAgentGatewayHandler:
             return {"id": item.item_id, "type": "contextCompaction"}
         return {
             "id": item.item_id,
-            "type": item.label,
-            "summary": [item.text] if item.text else [],
+            "type": "notice",
+            "label": item.label,
+            "text": item.text,
         }
 
     async def _accept_event_batch(
@@ -843,6 +867,9 @@ class CodexAgentGatewayHandler:
             AgentGapEventDetail,
         ):
             raise ValueError("Agent事件批次存在未声明的序号缺口。")
+        lease = self._read_lease()
+        if lease.disconnected.is_set():
+            raise ConnectionError("Agent事件连接已被替换。")
         records = tuple(record for record in batch.events if record.seq > self._last_event_seq)
         events = tuple(self._to_realtime_event(host_id, record) for record in records)
         if self._event_batch_observer is not None and events:
@@ -870,6 +897,8 @@ class CodexAgentGatewayHandler:
                         self._principal,
                     )
                 await self._event_observer(event, self._principal)
+            if lease.disconnected.is_set():
+                raise ConnectionError("Agent事件连接已被替换。")
             try:
                 self._last_event_seq = await self._event_cursor_store.advance(
                     host_id=host_id,
@@ -902,6 +931,7 @@ class CodexAgentGatewayHandler:
             method=self._to_v1_event_method(record.detail),
             params=self._to_v1_event_params(record.detail),
             detail=record.detail,
+            connection_epoch=self._read_lease().epoch,
             source_epoch=record.agent_event_epoch,
             source_seq=record.seq,
         )
@@ -1050,24 +1080,6 @@ class CodexAgentGatewayHandler:
             captured_at=snapshot.captured_at,
         )
 
-    def _read_v1_capabilities(
-        self,
-        hello: CodexAgentHello,
-    ) -> frozenset[AppServerCapabilityCode]:
-        resolved: set[AppServerCapabilityCode] = set()
-        for group_name in ("thread", "turn"):
-            values = hello.capabilities.get(group_name)
-            if not isinstance(values, list):
-                continue
-            for value in values:
-                if not isinstance(value, str):
-                    continue
-                try:
-                    resolved.add(AppServerCapabilityCode(f"{group_name}.{value}"))
-                except ValueError:
-                    continue
-        return frozenset(resolved)
-
     def _verify_bound_host(self, host_id: UUID) -> None:
         if str(host_id) != self._principal.host_id:
             raise PermissionError("Agent消息host_id与设备凭据不匹配。")
@@ -1144,7 +1156,7 @@ class CodexAgentGatewayHandler:
         self,
         _host_id: UUID,
         _principal: AgentDevicePrincipal,
-        _compatibility: CodexCompatibilityResult,
+        _compatibility: CodexCommandAuthorization,
     ) -> None:
         return None
 
@@ -1159,7 +1171,9 @@ class CodexExecutionCommandSender:
         principal: AgentDevicePrincipal,
         *,
         bounded_content: bool = False,
+        allowed_commands: Callable[[], frozenset[str]],
     ) -> None:
+        self._allowed_commands = allowed_commands
         self._sender = sender
         self._active_host = active_host
         self._principal = principal
@@ -1172,10 +1186,12 @@ class CodexExecutionCommandSender:
 
     async def send(self, frame: CodexConnectionFrame) -> None:
         decoded = self._codec.decode(frame)
-        if decoded.v2 is None or not isinstance(decoded.v2.detail, AgentCommandV2Detail):
+        if not isinstance(decoded.v2.detail, AgentCommandV2Detail):
             raise PermissionError("执行通道只接受带租约的 v2 命令。")
         state = await self._active_host.reconcile(self._principal.owner_subject_id)
         command = decoded.v2.detail
+        if AgentCommandV2Mapper.command_type(command.detail) not in self._allowed_commands():
+            raise PermissionError("命令在发送前已失去授权。")
         if self._confirmed_generation != state.version:
             raise CodexHostOfflineError("电脑正在建立执行环境，命令将在就绪后投递。")
         if str(state.active_host_id) != self._principal.host_id or (

@@ -102,9 +102,8 @@ uv run python -m src.cli.probe_codex_app_server --codex-bin codex --workspace "E
 
 ## 运行时与发布核对
 
-- Python 运行依赖直接声明 `cryptography>=50.0.0` 与 `tuf>=6.0.0`；最终锁文件和 Docker 容器核对的 `cryptography` 版本为 `50.0.0`。
-- Docker 生产镜像包含 `protocol/`，因此 App Server manifest、method catalog 与冻结 schema digest 在容器内可读取。
-- JSON/TypeScript bundle digest、文件数量与方法目录由所选精确版本的 manifest 提供并经 Registry 校验；不要使用历史文档中的摘要代替当前档案。
+- Windows Agent 使用 `cryptography` 验证 Ed25519 发布目录和可执行文件回执。具体配置见 [Windows Codex Remote Agent 正式发布](codex_agent_production_release.md)。
+- 新版 Agent 读取 `used_protocol_contract.json` 评估实际调用分支。基线 manifest 用于识别已审核二进制和兼容旧握手。
 重新绑定前先停止旧 Agent，并从设置页完成正式撤销，再删除旧配置并重新运行一键脚本。脚本不会删除密钥、数据库或服务端设备记录。
 
 ## 真实回归结果

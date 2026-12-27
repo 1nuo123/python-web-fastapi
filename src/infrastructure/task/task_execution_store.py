@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from time import time
 
+from sqlalchemy import and_, or_, update
 from sqlalchemy.exc import IntegrityError
 
 from src.core.task_contract.message_bus_contract import TaskMessageEnvelope
@@ -47,6 +48,7 @@ from src.infrastructure.persistence.orm_model.task_execution_record_orm_model im
     TaskExecutionRecordOrmModel,
 )
 from src.infrastructure.persistence.repository_impl.task_execution_outbox_repository_impl import (
+    TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS,
     TaskExecutionOutboxRepositoryImpl,
     TaskExecutionOutboxUpdatePayload,
 )
@@ -76,6 +78,10 @@ class TaskExecutionRecordNotFoundError(RuntimeError):
     """
     任务执行记录不存在异常。
     """
+
+
+class TaskExecutionOutboxClaimLostError(RuntimeError):
+    """回写前租约已被其他投递者接管。"""
 
 
 class TaskExecutionOutboxNotFoundError(RuntimeError):
@@ -190,6 +196,7 @@ class TaskExecutionStore:
         message: TaskMessageEnvelope,
         backend: TaskBackend,
         queue_name: str,
+        initial_claim_token: str | None = None,
     ) -> TaskExecutionStoreResult:
         """
         在同一事务中预占执行记录并写入待发布 Outbox。
@@ -208,6 +215,16 @@ class TaskExecutionStore:
                     queue_name=queue_name,
                 )
                 outbox_repository.insert(outbox_record)
+                if initial_claim_token is not None:
+                    claimed = outbox_repository.try_claim_record(
+                        message.header.message_id,
+                        int(time()),
+                        TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS,
+                        initial_claim_token,
+                    )
+                    if claimed is None:
+                        raise TaskExecutionOutboxClaimLostError("新建任务未能认领本地投递。")
+                    outbox_record = claimed
                 unit_of_work.commit()
             except IntegrityError as exc:
                 unit_of_work.rollback()
@@ -296,32 +313,94 @@ class TaskExecutionStore:
         finally:
             unit_of_work.dispose()
 
-    def mark_running(
+    def read_execution_record(
+        self, job_kind: str, deduplication_key: str
+    ) -> TaskExecutionRecordOrmModel:
+        unit_of_work = self._session_manager.create_unit_of_work()
+        try:
+            record = TaskExecutionRecordRepositoryImpl(
+                unit_of_work.get_session()
+            ).get_by_job_and_deduplication_key(
+                job_kind=job_kind, deduplication_key=deduplication_key
+            )
+            if record is None:
+                raise TaskExecutionRecordNotFoundError(TASK_EXECUTION_RECORD_NOT_FOUND_MESSAGE)
+            return record
+        finally:
+            unit_of_work.dispose()
+
+    def try_mark_running(
         self,
         *,
+        task_id: str,
         job_kind: str,
         deduplication_key: str,
         attempt_count: int,
         backend: TaskBackend,
         queue_name: str,
         stage: TaskExecutionStage,
-    ) -> TaskExecutionRecordOrmModel:
-        """
-        标记执行中。
-        """
+        inline_claim_token: str | None = None,
+    ) -> bool:
+        """以开始时间为运行租约，重复消费不得穿透到业务 handler。"""
 
-        return self._update_record(
-            job_kind=job_kind,
-            deduplication_key=deduplication_key,
-            patch=TaskExecutionRecordUpdatePayload(
-                status=TaskExecutionStatus.RUNNING,
-                backend=backend,
-                attempt_count=attempt_count,
-                queue_name=queue_name,
-                stage=stage,
-                started_at_epoch=int(time()),
-            ),
-        )
+        unit_of_work = self._session_manager.create_unit_of_work()
+        try:
+            model = TaskExecutionRecordOrmModel
+            now = int(time())
+            session = unit_of_work.get_session()
+            if inline_claim_token is not None:
+                # 内联任务在这里交给本地消费者。长作业不应占用发布租约或被后台再次投递。
+                delivered = TaskExecutionOutboxRepositoryImpl(session).settle(
+                    task_id,
+                    TaskExecutionOutboxUpdatePayload(
+                        status=TaskExecutionOutboxStatus.PUBLISHED,
+                        published_at_epoch=now,
+                    ),
+                    claim_token=inline_claim_token,
+                )
+                if delivered is None:
+                    return False
+            claimed = (
+                session.scalars(
+                    update(model)
+                    .where(
+                        model.task_id == task_id,
+                        model.job_kind == job_kind,
+                        model.deduplication_key == deduplication_key,
+                        model.status != TaskExecutionStatus.SUCCESS,
+                        or_(
+                            model.status.in_(
+                                (
+                                    TaskExecutionStatus.PENDING,
+                                    TaskExecutionStatus.RESERVED,
+                                    TaskExecutionStatus.PUBLISHED,
+                                    TaskExecutionStatus.RETRYING,
+                                )
+                            ),
+                            and_(
+                                model.status == TaskExecutionStatus.RUNNING,
+                                model.started_at_epoch
+                                <= now - TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS,
+                            ),
+                        ),
+                    )
+                    .values(
+                        status=TaskExecutionStatus.RUNNING,
+                        stage=stage,
+                        started_at_epoch=now,
+                        backend=backend,
+                        queue_name=queue_name,
+                        attempt_count=attempt_count,
+                        next_retry_at_epoch=None,
+                    )
+                    .returning(model.record_id)
+                )
+                .one_or_none()
+            )
+            unit_of_work.commit()
+            return claimed is not None
+        finally:
+            unit_of_work.dispose()
 
     def mark_published(
         self,
@@ -333,6 +412,7 @@ class TaskExecutionStore:
         queue_name: str,
         message_id: str | None = None,
         outbox_attempt_count: int | None = None,
+        claim_token: str | None = None,
     ) -> TaskExecutionRecordOrmModel:
         """
         标记消息已发布。
@@ -351,6 +431,7 @@ class TaskExecutionStore:
                 published_at_epoch=published_at_epoch,
             ),
             outbox_message_id=message_id,
+            claim_token=claim_token,
             outbox_patch=TaskExecutionOutboxUpdatePayload(
                 status=TaskExecutionOutboxStatus.PUBLISHED,
                 published_at_epoch=published_at_epoch,
@@ -391,6 +472,7 @@ class TaskExecutionStore:
                 last_error_message=last_error_message,
                 stage=stage,
             ),
+            allowed_current_statuses=frozenset({TaskExecutionStatus.RUNNING}),
         )
 
     def mark_success(
@@ -402,6 +484,8 @@ class TaskExecutionStore:
         backend: TaskBackend,
         queue_name: str,
         stage: TaskExecutionStage,
+        message_id: str | None = None,
+        claim_token: str | None = None,
     ) -> TaskExecutionRecordOrmModel:
         """
         标记成功。
@@ -418,6 +502,15 @@ class TaskExecutionStore:
                 finished_at_epoch=int(time()),
                 stage=stage,
             ),
+            allowed_current_statuses=frozenset({TaskExecutionStatus.RUNNING}),
+            outbox_message_id=message_id,
+            claim_token=claim_token,
+            outbox_patch=TaskExecutionOutboxUpdatePayload(
+                status=TaskExecutionOutboxStatus.PUBLISHED,
+                published_at_epoch=int(time()),
+            )
+            if message_id is not None
+            else None,
         )
         self._record_task_execution_metric(
             job_kind=job_kind,
@@ -437,7 +530,6 @@ class TaskExecutionStore:
         backend: TaskBackend,
         queue_name: str,
         stage: TaskExecutionStage,
-        message_id: str | None = None,
     ) -> TaskExecutionRecordOrmModel:
         """
         标记失败。
@@ -456,14 +548,14 @@ class TaskExecutionStore:
                 last_error_message=last_error_message,
                 stage=stage,
             ),
-            outbox_message_id=message_id,
-            outbox_patch=TaskExecutionOutboxUpdatePayload(
-                status=TaskExecutionOutboxStatus.FAILED,
-                failed_at_epoch=failed_at_epoch,
-                failure_reason=last_error_message,
+            allowed_current_statuses=frozenset(
+                {
+                    TaskExecutionStatus.RUNNING,
+                    TaskExecutionStatus.RETRYING,
+                }
             )
-            if message_id is not None
-            else None,
+            if stage != TaskExecutionStage.DISPATCH
+            else TASK_EXECUTION_BEFORE_PUBLISH_STATUSES,
         )
         self._record_task_execution_metric(
             job_kind=job_kind,
@@ -503,13 +595,16 @@ class TaskExecutionStore:
         except TaskExecutionRecordNotFoundError:
             return None
 
-    def mark_outbox_published(self, *, message_id: str) -> TaskExecutionOutboxOrmModel:
+    def mark_outbox_published(
+        self, *, message_id: str, claim_token: str
+    ) -> TaskExecutionOutboxOrmModel:
         """
         标记 Outbox 消息已发布。
         """
 
         return self._update_outbox_record(
             message_id=message_id,
+            claim_token=claim_token,
             patch=TaskExecutionOutboxUpdatePayload(
                 status=TaskExecutionOutboxStatus.PUBLISHED,
                 published_at_epoch=int(time()),
@@ -519,6 +614,7 @@ class TaskExecutionStore:
     def mark_outbox_retrying(
         self,
         *,
+        claim_token: str,
         message_id: str,
         attempt_count: int,
         next_retry_at_epoch: int,
@@ -529,6 +625,7 @@ class TaskExecutionStore:
 
         return self._update_outbox_record(
             message_id=message_id,
+            claim_token=claim_token,
             patch=TaskExecutionOutboxUpdatePayload(
                 status=TaskExecutionOutboxStatus.RETRYING,
                 attempt_count=attempt_count,
@@ -542,6 +639,7 @@ class TaskExecutionStore:
     def mark_outbox_unknown(
         self,
         *,
+        claim_token: str,
         message_id: str,
         attempt_count: int,
         error_type: str,
@@ -552,6 +650,7 @@ class TaskExecutionStore:
         now_epoch = int(time())
         return self._update_outbox_record(
             message_id=message_id,
+            claim_token=claim_token,
             patch=TaskExecutionOutboxUpdatePayload(
                 status=TaskExecutionOutboxStatus.UNKNOWN,
                 attempt_count=attempt_count,
@@ -565,6 +664,7 @@ class TaskExecutionStore:
     def mark_outbox_failed_permanent(
         self,
         *,
+        claim_token: str,
         message_id: str,
         attempt_count: int,
         error_type: str,
@@ -574,6 +674,7 @@ class TaskExecutionStore:
 
         return self._update_outbox_record(
             message_id=message_id,
+            claim_token=claim_token,
             patch=TaskExecutionOutboxUpdatePayload(
                 status=TaskExecutionOutboxStatus.FAILED_PERMANENT,
                 attempt_count=attempt_count,
@@ -612,24 +713,51 @@ class TaskExecutionStore:
         finally:
             unit_of_work.dispose()
 
-    def mark_outbox_failed(
+    def record_publish_error(
         self,
         *,
         message_id: str,
-        failure_reason: str,
-    ) -> TaskExecutionOutboxOrmModel:
-        """
-        标记 Outbox 消息发布失败。
-        """
+        claim_token: str,
+        error: Exception,
+        attempt_count: int,
+        uncertain: bool = False,
+    ) -> None:
+        """同步发布失败保留原消息，未确认的投递须先核对再恢复。"""
 
-        return self._update_outbox_record(
-            message_id=message_id,
-            patch=TaskExecutionOutboxUpdatePayload(
-                status=TaskExecutionOutboxStatus.FAILED,
-                failed_at_epoch=int(time()),
-                failure_reason=failure_reason,
-            ),
-        )
+        try:
+            if uncertain or isinstance(error, (TimeoutError, ConnectionError)):
+                self.mark_outbox_unknown(
+                    message_id=message_id,
+                    claim_token=claim_token,
+                    attempt_count=attempt_count,
+                    error_type=type(error).__name__,
+                    error_message=str(error)[:512],
+                )
+            else:
+                self.mark_outbox_retrying(
+                    message_id=message_id,
+                    claim_token=claim_token,
+                    attempt_count=attempt_count,
+                    next_retry_at_epoch=int(time()) + 1,
+                    last_error_type=type(error).__name__,
+                    last_error_message=str(error)[:512],
+                )
+        except TaskExecutionOutboxClaimLostError:
+            # 新租约已接管，调用方仍需收到此次发布的原始异常。
+            return
+
+    def try_claim_record(
+        self, task_id: str, claim_token: str
+    ) -> TaskExecutionOutboxOrmModel | None:
+        unit_of_work = self._session_manager.create_unit_of_work()
+        try:
+            record = TaskExecutionOutboxRepositoryImpl(unit_of_work.get_session()).try_claim_record(
+                task_id, int(time()), TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS, claim_token
+            )
+            unit_of_work.commit()
+            return record
+        finally:
+            unit_of_work.dispose()
 
     def list_reserved_outbox(
         self,
@@ -645,13 +773,18 @@ class TaskExecutionStore:
         unit_of_work = self._session_manager.create_unit_of_work()
         try:
             repository = TaskExecutionOutboxRepositoryImpl(unit_of_work.get_session())
-            records = repository.list_reserved(
+            if claim_owner is None:
+                return repository.list_reserved(
+                    limit=limit, created_before_epoch=created_before_epoch
+                )
+            records = repository.claim_due_records(
+                now_epoch=int(time()),
+                lease_seconds=TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS,
+                claim_token=claim_owner,
                 limit=limit,
                 created_before_epoch=created_before_epoch,
-                claim_owner=claim_owner,
             )
-            if claim_owner is not None and records:
-                unit_of_work.commit()
+            unit_of_work.commit()
             return records
         finally:
             unit_of_work.dispose()
@@ -755,6 +888,7 @@ class TaskExecutionStore:
         deduplication_key: str,
         patch: TaskExecutionRecordUpdatePayload,
         outbox_message_id: str | None = None,
+        claim_token: str | None = None,
         outbox_patch: TaskExecutionOutboxUpdatePayload | None = None,
         allowed_current_statuses: frozenset[TaskExecutionStatus] | None = None,
     ) -> TaskExecutionRecordOrmModel:
@@ -765,6 +899,16 @@ class TaskExecutionStore:
         unit_of_work = self._session_manager.create_unit_of_work()
         try:
             session = unit_of_work.get_session()
+            if outbox_message_id is not None and outbox_patch is not None:
+                if not claim_token:
+                    raise TaskExecutionOutboxClaimLostError("投递回执缺少认领令牌。")
+                if (
+                    TaskExecutionOutboxRepositoryImpl(session).settle(
+                        outbox_message_id, outbox_patch, claim_token=claim_token
+                    )
+                    is None
+                ):
+                    raise TaskExecutionOutboxClaimLostError("投递回执已失去认领资格。")
             repository = TaskExecutionRecordRepositoryImpl(session)
             record = repository.get_by_job_and_deduplication_key(
                 job_kind=job_kind,
@@ -788,12 +932,6 @@ class TaskExecutionStore:
                             published_at_epoch=patch.published_at_epoch,
                         ),
                     )
-            if outbox_message_id is not None and outbox_patch is not None:
-                outbox_repository = TaskExecutionOutboxRepositoryImpl(session)
-                outbox_record = outbox_repository.get_by_message_id(outbox_message_id)
-                if outbox_record is None:
-                    raise TaskExecutionOutboxNotFoundError(TASK_EXECUTION_OUTBOX_NOT_FOUND_MESSAGE)
-                outbox_repository.update_fields(outbox_record, outbox_patch)
             unit_of_work.commit()
             return record
         finally:
@@ -804,6 +942,7 @@ class TaskExecutionStore:
         *,
         message_id: str,
         patch: TaskExecutionOutboxUpdatePayload,
+        claim_token: str | None = None,
     ) -> TaskExecutionOutboxOrmModel:
         """
         更新指定 Outbox 记录。
@@ -811,11 +950,28 @@ class TaskExecutionStore:
 
         unit_of_work = self._session_manager.create_unit_of_work()
         try:
-            repository = TaskExecutionOutboxRepositoryImpl(unit_of_work.get_session())
-            record = repository.get_by_message_id(message_id)
+            session = unit_of_work.get_session()
+            repository = TaskExecutionOutboxRepositoryImpl(session)
+            record = repository.settle(message_id, patch, claim_token=claim_token)
             if record is None:
-                raise TaskExecutionOutboxNotFoundError(TASK_EXECUTION_OUTBOX_NOT_FOUND_MESSAGE)
-            repository.update_fields(record, patch)
+                raise TaskExecutionOutboxClaimLostError("投递回执已失去认领资格。")
+            if patch.status is TaskExecutionOutboxStatus.FAILED_PERMANENT:
+                model = TaskExecutionRecordOrmModel
+                session.execute(
+                    update(model)
+                    .where(
+                        model.task_id == message_id,
+                        model.status == TaskExecutionStatus.RESERVED,
+                    )
+                    .values(
+                        status=TaskExecutionStatus.FAILED,
+                        stage=TaskExecutionStage.DISPATCH,
+                        attempt_count=patch.attempt_count,
+                        failed_at_epoch=patch.failed_at_epoch,
+                        last_error_type=patch.last_error_type,
+                        last_error_message=patch.last_error_message,
+                    )
+                )
             unit_of_work.commit()
             return record
         finally:

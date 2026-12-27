@@ -9,7 +9,7 @@ from typing import Final
 from uuid import UUID, uuid4
 
 from src.core.codex_contract.agent_command_contract import AgentCommandJournalState
-from src.core.codex_contract.agent_content_contract import ContentReadError, ContentErrorCode
+from src.core.codex_contract.agent_content_contract import ContentErrorCode, ContentReadError
 from src.core.codex_contract.agent_protocol_contract import (
     CodexAgentCommand,
     CodexAgentCommandAck,
@@ -19,11 +19,9 @@ from src.core.codex_contract.connection_session_contract import (
     CodexConnectionProtocolVersion,
     CodexHostOfflineError,
 )
-from src.domain.codex.codex_compatibility_policy import CodexCompatibilityDecision
 from src.infrastructure.codex.agent_protocol_codec import (
     AgentCommandV2Mapper,
     AgentProtocolCodecRegistry,
-    AgentV1MessageType,
 )
 from src.infrastructure.codex.codex_connection_registry import CodexConnectionRegistry
 
@@ -33,6 +31,7 @@ AGENT_ACK_ACCEPTED_STATES: Final[frozenset[AgentCommandJournalState]] = frozense
         AgentCommandJournalState.EXECUTING,
         AgentCommandJournalState.ACCEPTED,
         AgentCommandJournalState.COMPLETED,
+        AgentCommandJournalState.UNKNOWN,
         AgentCommandJournalState.FAILED,
     }
 )
@@ -68,7 +67,6 @@ class CodexHostActor:
         self._query_budget = query_budget or CodexQueryBudget()
         self._query_bytes = 0
         self._connection_registry = connection_registry
-        self._codec_registry = AgentProtocolCodecRegistry()
         self._command_mapper = AgentCommandV2Mapper()
         self._pending_acks: dict[UUID, asyncio.Future[CodexAgentCommandAck]] = {}
         self._pending_results: dict[UUID, asyncio.Future[CodexAgentCommandResult]] = {}
@@ -90,38 +88,21 @@ class CodexHostActor:
             lease = await self._connection_registry.read(self._host_id)
             if lease is None:
                 raise CodexHostOfflineError("Codex主机离线。")
-            if (
-                lease.allowed_commands is not None
-                and command.command_type not in lease.allowed_commands
-            ):
-                raise PermissionError("当前Codex兼容档案未开放该功能。")
-            if lease.compatibility_decision in {
-                CodexCompatibilityDecision.BLOCKED,
-                CodexCompatibilityDecision.UPGRADE_REQUIRED,
-            }:
-                raise PermissionError("电脑已连接，当前Codex版本需要适配更新。")
-            if (
-                lease.compatibility_decision == CodexCompatibilityDecision.READ_ONLY
-                and command.command_type not in {"thread.list", "thread.read", "content.read"}
-            ):
-                raise PermissionError("当前App Server schema只允许只读命令。")
+            if lease.protocol_version is not CodexConnectionProtocolVersion.V2:
+                raise PermissionError("当前连接协议版本不受支持，仅允许Agent v2协议。")
+            if command.command_type not in lease.allowed_commands:
+                raise PermissionError("当前连接未授权该命令。")
             if command.params.get("history_window") is not None and not lease.history_windows:
                 raise CodexHostOfflineError("连接能力已变化，请重新读取历史窗口。")
             if command.command_type == "content.read" and lease.content_budgets is None:
                 raise CodexHostOfflineError("正文读取能力已失效。")
-            if lease.protocol_version == CodexConnectionProtocolVersion.V2:
-                frame = AgentProtocolCodecRegistry(
-                    bounded_content=lease.content_budgets is not None
-                ).encode_v2(
-                    host_id=self._host_id,
-                    message_id=uuid4(),
-                    detail=self._command_mapper.from_v1_command(command),
-                )
-            else:
-                frame = self._codec_registry.encode_v1(
-                    AgentV1MessageType.COMMAND,
-                    command,
-                )
+            frame = AgentProtocolCodecRegistry(
+                bounded_content=lease.content_budgets is not None
+            ).encode_v2(
+                host_id=self._host_id,
+                message_id=uuid4(),
+                detail=self._command_mapper.from_v1_command(command),
+            )
             if command.command_id in self._pending_results:
                 self._disconnect_watchers[command.command_id] = asyncio.create_task(
                     self._fail_disconnected_query(command.command_id, lease.disconnected)
@@ -187,11 +168,12 @@ class CodexHostActor:
                 )
                 try:
                     ack_state = AgentCommandJournalState(accepted.ack.state)
-                except ValueError:
-                    ack_state = AgentCommandJournalState.UNKNOWN
+                except ValueError as error:
+                    raise RuntimeError("Agent返回了未识别的命令确认状态。") from error
                 if ack_state not in AGENT_ACK_ACCEPTED_STATES:
                     raise RuntimeError("Agent未确认Codex查询命令。")
-                return await result_future
+                result: CodexAgentCommandResult = await result_future
+                return result
         finally:
             if reserved:
                 self._query_bytes -= reserved

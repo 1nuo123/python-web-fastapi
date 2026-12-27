@@ -8,9 +8,9 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
-from src.cli.build_evidence_artifact_manifest import EvidenceArtifactManifestBuilder
-from src.cli.run_evidence_commands import EvidenceCommandRunner
-from src.core.phase_evidence_contract import CommandExecutionEvidence, EvidenceArtifact
+from scripts.evidence.build_evidence_artifact_manifest import EvidenceArtifactManifestBuilder
+from scripts.evidence.phase_evidence_contract import CommandExecutionEvidence, EvidenceArtifact
+from scripts.evidence.run_evidence_commands import EvidenceCommandRunner
 
 
 class TestEvidenceCommandRunnerUnit:

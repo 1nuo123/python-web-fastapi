@@ -22,6 +22,9 @@ from src.api.endpoint_admin_identity.contract_admin_identity_envelope import (
     AdminIdentityDetailUnion,
     AdminIdentityEnvelope,
 )
+from src.application.admin.identity.shared.admin_identity_command import (
+    AdminAuditContext,
+)
 from src.core.auth_contract.authenticated_principal_contract import (
     AuthenticatedPrincipal,
 )
@@ -324,27 +327,26 @@ class AdminIdentityRouteSupport:
             ADMIN_IDENTITY_GRANT_ADMIN_AUTHORIZATION_REQUIREMENT,
         )
 
-    def _record_identity_change(
+    def _build_audit_context(
         self,
         *,
         request: Request,
         principal: AuthenticatedPrincipal,
         operation_name: AdminIdentityOperationName,
         target_kind: str,
-        target_id: str,
-    ) -> None:
+    ) -> AdminAuditContext:
         """
-        记录管理员身份变更安全事件。
+        进入同步执行线程池前提取不可变审计上下文，供业务工作单元同事务落库。
         """
 
-        resource_mount = request.app.state.container.resource_mount
-        resource_mount.emit_security_event(
-            resource_mount.get_security_event_builder().build_admin_identity_changed_event(
-                request=request,
-                actor_subject_id=principal.subject_id,
-                operation_name=operation_name.value,
-                target_kind=target_kind,
-                target_id=target_id,
-                status_code=HTTPStatus.OK,
-            )
+        request_scope = self._accessor.read_request_scope(request)
+        return AdminAuditContext(
+            actor_subject_id=principal.subject_id,
+            operation_name=operation_name.value,
+            target_kind=target_kind,
+            request_id=request_scope.request_id,
+            trace_id=request_scope.trace_id,
+            request_path=request.url.path,
+            request_method=request.method,
+            status_code=int(HTTPStatus.OK),
         )

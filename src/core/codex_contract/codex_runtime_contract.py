@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 from src.core.codex_contract.agent_connection_contract import AGENT_EXECUTION_LEASE_MAX_SECONDS
 from src.core.codex_contract.agent_content_contract import AgentContentBudgets
 from src.core.codex_contract.agent_release_manifest_contract import (
-    CodexAgentReleaseDistributionMode,
+    AgentReleaseChannel,
+    ReleasePublicKeys,
     parse_agent_release_version,
-    validate_agent_release_sha256,
-    validate_internal_agent_release_url,
+    validate_release_url,
 )
 
 
@@ -48,6 +50,14 @@ class CodexAgentDeploymentProfile(StrEnum):
         return "codexremote"
 
 
+class AgentReleaseCatalogSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    catalog_url: Annotated[str, AfterValidator(validate_release_url)]
+    trusted_release_public_keys: ReleasePublicKeys
+    refresh_interval_seconds: int = Field(default=300, gt=0, le=86400)
+
+
 class CodexRuntimeSettings(BaseModel):
     """长期连接、容量和安全边界的重启生效配置。"""
 
@@ -62,6 +72,7 @@ class CodexRuntimeSettings(BaseModel):
     agent_offline_after_seconds: int = Field(gt=0)
     agent_hello_timeout_seconds: int = Field(default=10, ge=1, le=60)
     agent_rpc_ack_timeout_seconds: int = Field(gt=0)
+    agent_command_timeout_seconds: int = Field(default=30, gt=0)
     agent_send_enqueue_timeout_seconds: float = Field(default=1.0, gt=0)
     agent_send_timeout_seconds: float = Field(default=10.0, gt=0)
     agent_close_timeout_seconds: float = Field(default=3.0, gt=0)
@@ -120,18 +131,41 @@ class CodexRuntimeSettings(BaseModel):
     codex_scroll_controller_v2: bool = False
     codex_realtime_batch_v2: bool = False
     codex_authority_recovery_v2: bool = False
-    allow_legacy_agent_bearer: bool = False
     allow_experimental_app_server_api: bool = False
-    agent_release_version: str = Field(min_length=1, max_length=64)
-    agent_release_distribution_mode: CodexAgentReleaseDistributionMode
-    agent_release_artifact_sha256: str = Field(min_length=64, max_length=64)
-    agent_release_download_url: str = Field(min_length=1, max_length=2_048)
-    agent_release_manifest_url: str = Field(min_length=1, max_length=2_048)
-    agent_release_minimum_security_version: str = Field(min_length=1, max_length=64)
-    agent_release_source_repository: str | None = Field(default=None, max_length=256)
-    agent_release_source_revision: str | None = Field(default=None, max_length=128)
-    agent_release_source_dirty: bool | None = None
-    agent_release_available: bool = False
+    minimum_codex_version: str = "0.177.3"
+    blocked_codex_versions: frozenset[str] = frozenset()
+    agent_release_channel: AgentReleaseChannel = AgentReleaseChannel.INTERNAL
+    agent_release_catalogs: dict[AgentReleaseChannel, AgentReleaseCatalogSettings] = Field(
+        default_factory=dict
+    )
+
+    @field_serializer("blocked_codex_versions")
+    def serialize_blocked_versions(self, versions: frozenset[str]) -> list[str]:
+        return sorted(versions, key=parse_agent_release_version)
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_retired_fields(cls, data: object) -> object:
+        if isinstance(data, dict):
+            retired = {
+                f"agent_release_{key}"
+                for key in (
+                    "version",
+                    "available",
+                    "distribution_mode",
+                    "artifact_sha256",
+                    "download_url",
+                    "manifest_url",
+                    "minimum_security_version",
+                    "source_repository",
+                    "source_revision",
+                    "source_dirty",
+                )
+            } & data.keys()
+            if retired:
+                logging.getLogger(__name__).warning("忽略已退役的静态发布配置 %s", sorted(retired))
+                return {key: value for key, value in data.items() if key not in retired}
+        return data
 
     @model_validator(mode="after")
     def validate_runtime_boundaries(self) -> CodexRuntimeSettings:
@@ -143,30 +177,18 @@ class CodexRuntimeSettings(BaseModel):
             raise ValueError("agent_reconnect_max_seconds 不得小于 agent_reconnect_min_seconds。")
         if self.agent_query_timeout_seconds <= self.agent_rpc_ack_timeout_seconds:
             raise ValueError("查询总预算必须大于ACK预算。")
+        if not (
+            self.agent_rpc_ack_timeout_seconds
+            < self.agent_command_timeout_seconds
+            <= self.operation_idempotency_ttl_seconds
+        ):
+            raise ValueError("命令执行时限必须大于 ACK 时限且不超过幂等保留期。")
         if self.agent_execution_lease_seconds <= self.agent_heartbeat_seconds * 2:
             raise ValueError("执行许可必须覆盖至少两个心跳周期。")
         if self.agent_outgoing_queue_max_bytes < self.max_agent_frame_bytes * 2:
             raise ValueError("发送字节容量必须保留控制帧空间。")
-        parse_agent_release_version(self.agent_release_version)
-        parse_agent_release_version(self.agent_release_minimum_security_version)
-        if parse_agent_release_version(
-            self.agent_release_minimum_security_version
-        ) > parse_agent_release_version(self.agent_release_version):
-            raise ValueError("Agent最低安全版本不得高于当前发布版本。")
-        validate_agent_release_sha256(self.agent_release_artifact_sha256)
-        if not self.agent_release_download_url.startswith("https://"):
-            raise ValueError("Agent下载地址必须使用HTTPS。")
-        if not self.agent_release_manifest_url.startswith("https://"):
-            raise ValueError("Agent发布清单地址必须使用HTTPS。")
-        if self.agent_release_distribution_mode is CodexAgentReleaseDistributionMode.INTERNAL:
-            validate_internal_agent_release_url(
-                self.agent_release_download_url,
-                version=self.agent_release_version,
-            )
-            validate_internal_agent_release_url(
-                self.agent_release_manifest_url,
-                version=self.agent_release_version,
-            )
+        for version in (self.minimum_codex_version, *self.blocked_codex_versions):
+            parse_agent_release_version(version)
         if self.device_authorization_poll_interval_seconds >= self.device_authorization_ttl_seconds:
             raise ValueError("设备授权轮询间隔必须小于授权有效期。")
         if self.enrollment_intent_ttl_seconds > self.device_authorization_ttl_seconds:

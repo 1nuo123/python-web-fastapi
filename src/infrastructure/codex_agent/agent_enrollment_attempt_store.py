@@ -1,7 +1,7 @@
 """首次绑定的最小恢复记录，与配置共用原子落盘和 current-user DPAPI。"""
 
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
@@ -9,11 +9,11 @@ from src.core.codex_contract.device_authorization_contract import (
     DeviceAuthorizationCreateRequestEnvelope,
     DeviceAuthorizationEnvelope,
 )
-from src.infrastructure.codex_agent.agent_configuration import AgentWorkspaceSettings
 from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
+from src.infrastructure.codex_agent.agent_configuration import AgentWorkspaceSettings
 from src.infrastructure.codex_agent.windows_dpapi_device_key_store import (
-    WindowsCurrentUserDpapi,
     WindowsCurrentUserAclEnforcer,
+    WindowsCurrentUserDpapi,
 )
 
 

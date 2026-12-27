@@ -10,12 +10,7 @@ from fastapi import APIRouter, Request
 
 from src.api.dependency_context_accessor import DependencyContextAccessor
 from src.api.endpoint_health_probe.contract_health_probe import HealthProbePayload
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.core.exception_contract.error_code_catalog_contract import CoreErrorCode, SuccessCode
 from src.core.exception_contract.http_fault_contract import HttpFaultException
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
@@ -116,16 +111,12 @@ class HealthProbeBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.HEALTH_PROBE.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供健康探针模块信封。
+        提供健康探针模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=HealthProbeRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=HealthProbeRouteCatalog().router,
         )

@@ -95,13 +95,17 @@ class LocalTaskDispatcher(TaskDispatcher):
             backend=TaskBackend.LOCAL,
         )
         queue_name = self._resolve_queue_name(registration)
+        claim_token = uuid4().hex
         store_result = self._task_execution_store.reserve_with_outbox(
             record=self._build_execution_record(message=message, queue_name=queue_name),
             message=message,
             backend=TaskBackend.LOCAL,
             queue_name=queue_name,
+            initial_claim_token=claim_token,
         )
-        if store_result.created is False:
+        claimed = store_result.outbox_record
+        if claimed is None:
+            current = store_result.record
             return TaskDispatchResultPayload(
                 task_id=store_result.record.task_id,
                 job_kind=store_result.record.job_kind,
@@ -112,49 +116,45 @@ class LocalTaskDispatcher(TaskDispatcher):
                 published=False,
                 worker_enabled=self._worker_enabled,
                 inline_execute_enabled=self._inline_execute_enabled,
-                execution_status=TaskExecutionStatus(store_result.record.status),
+                execution_status=TaskExecutionStatus(current.status),
                 execution_stage=TaskExecutionStage(
-                    store_result.record.stage or TaskExecutionStage.DISPATCH.value
+                    current.stage or TaskExecutionStage.DISPATCH.value
                 ),
-                reused_existing_record=True,
+                reused_existing_record=not store_result.created,
             )
         if self._inline_execute_enabled:
-            try:
-                executed_record = self._execute_handler(
-                    message=message,
-                    queue_name=queue_name,
-                )
-                publish_result = self._message_bus.publish(message)
-                self._raise_when_publish_failed(publish_result)
-                self._task_execution_store.mark_outbox_published(
-                    message_id=message.header.message_id
-                )
-            except Exception as exc:
-                self._task_execution_store.mark_outbox_failed(
-                    message_id=message.header.message_id,
-                    failure_reason=str(exc),
-                )
-                raise
+            executed_record = self._execute_handler(
+                message=message, queue_name=queue_name, claim_token=claim_token
+            )
+            # 消费结果已提交。本地消息列表达到容量时仍需把真实执行状态返回给调用方。
+            publish_result = self._message_bus.publish(message)
             execution_status = TaskExecutionStatus(executed_record.status)
             execution_stage = TaskExecutionStage(
                 executed_record.stage or TASK_EXECUTION_STAGE_LOCAL
             )
         else:
+            published = False
             try:
                 publish_result = self._message_bus.publish(message)
                 self._raise_when_publish_failed(publish_result)
-            except Exception as exc:
-                self._task_execution_store.mark_failed(
+                published = True
+                published_record = self._task_execution_store.mark_published(
                     job_kind=message.payload.job_kind,
                     deduplication_key=message.payload.deduplication_key,
                     attempt_count=DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
-                    failed_at_epoch=int(time()),
-                    last_error_type=type(exc).__name__,
-                    last_error_message=str(exc),
                     backend=TaskBackend.LOCAL,
                     queue_name=queue_name,
-                    stage=TaskExecutionStage.DISPATCH,
                     message_id=message.header.message_id,
+                    claim_token=claim_token,
+                    outbox_attempt_count=claimed.attempt_count + 1,
+                )
+            except Exception as exc:
+                self._task_execution_store.record_publish_error(
+                    message_id=message.header.message_id,
+                    claim_token=claim_token,
+                    attempt_count=claimed.attempt_count + 1,
+                    error=exc,
+                    uncertain=published,
                 )
                 if isinstance(exc, HttpFaultException):
                     raise
@@ -164,14 +164,6 @@ class LocalTaskDispatcher(TaskDispatcher):
                     message=LOCAL_TASK_PUBLISH_FAILED_MESSAGE,
                     detail=str(exc),
                 ) from exc
-            published_record = self._task_execution_store.mark_published(
-                job_kind=message.payload.job_kind,
-                deduplication_key=message.payload.deduplication_key,
-                attempt_count=DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
-                backend=TaskBackend.LOCAL,
-                queue_name=queue_name,
-                message_id=message.header.message_id,
-            )
             execution_status = TaskExecutionStatus(published_record.status)
             execution_stage = TaskExecutionStage(
                 published_record.stage or TASK_EXECUTION_STAGE_DISPATCH
@@ -222,34 +214,42 @@ class LocalTaskDispatcher(TaskDispatcher):
         *,
         message: TaskMessageEnvelope,
         queue_name: str,
+        claim_token: str,
     ) -> TaskExecutionRecordOrmModel:
         """
         执行本地处理器。
         """
 
-        invocation = self._registration_registry.validate_message_payload(message)
+        try:
+            invocation = self._registration_registry.validate_message_payload(message)
+        except (HttpFaultException, ValueError) as exc:
+            self._task_execution_store.mark_outbox_failed_permanent(
+                message_id=message.header.message_id,
+                claim_token=claim_token,
+                attempt_count=1,
+                error_type=type(exc).__name__,
+                error_message=str(exc)[:512],
+            )
+            raise
         handler = invocation.binding.handler
         current_attempt = 0
         last_error: Exception | None = None
         while current_attempt <= message.payload.retry_limit:
+            if not self._task_execution_store.try_mark_running(
+                task_id=message.header.message_id,
+                job_kind=message.payload.job_kind,
+                deduplication_key=message.payload.deduplication_key,
+                attempt_count=current_attempt,
+                backend=TaskBackend.LOCAL,
+                queue_name=queue_name,
+                stage=TaskExecutionStage.LOCAL_EXECUTION,
+                inline_claim_token=claim_token if current_attempt == 0 else None,
+            ):
+                return self._task_execution_store.read_execution_record(
+                    message.payload.job_kind, message.payload.deduplication_key
+                )
             try:
-                self._task_execution_store.mark_running(
-                    job_kind=message.payload.job_kind,
-                    deduplication_key=message.payload.deduplication_key,
-                    attempt_count=current_attempt,
-                    backend=TaskBackend.LOCAL,
-                    queue_name=queue_name,
-                    stage=TaskExecutionStage.LOCAL_EXECUTION,
-                )
                 handler.handle(invocation)
-                return self._task_execution_store.mark_success(
-                    job_kind=message.payload.job_kind,
-                    deduplication_key=message.payload.deduplication_key,
-                    attempt_count=current_attempt + 1,
-                    backend=TaskBackend.LOCAL,
-                    queue_name=queue_name,
-                    stage=TaskExecutionStage.LOCAL_EXECUTION,
-                )
             except Exception as exc:
                 last_error = exc
                 current_attempt += 1
@@ -270,6 +270,15 @@ class LocalTaskDispatcher(TaskDispatcher):
                         stage=TaskExecutionStage.LOCAL_EXECUTION,
                     )
                     continue
+            else:
+                return self._task_execution_store.mark_success(
+                    job_kind=message.payload.job_kind,
+                    deduplication_key=message.payload.deduplication_key,
+                    attempt_count=current_attempt + 1,
+                    backend=TaskBackend.LOCAL,
+                    queue_name=queue_name,
+                    stage=TaskExecutionStage.LOCAL_EXECUTION,
+                )
         record = TaskFailureRecord(
             task_id=message.header.message_id,
             job_kind=message.payload.job_kind,

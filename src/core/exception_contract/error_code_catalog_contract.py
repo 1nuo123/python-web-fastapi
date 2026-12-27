@@ -49,6 +49,7 @@ class CoreErrorCode(StrEnum):
     REQUEST_INVALID = "system.request.invalid"
     REQUEST_PAYLOAD_TOO_LARGE = "system.request.payload_too_large"
     REQUEST_TIMEOUT = "system.request.timeout"
+    STATE_CONFLICT = "system.state.conflict"
     CAPACITY_EXHAUSTED = "system.capacity.exhausted"
     CONFIG_INVALID = "system.config.invalid"
     INTERNAL_UNEXPECTED = "system.internal.unexpected"

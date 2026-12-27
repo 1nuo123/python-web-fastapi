@@ -15,6 +15,7 @@ from src.application.codex.operation_projection_service import (
     CodexAppliedOperationProjection,
     CodexOperationProjectionService,
 )
+from src.application.codex.operation_settlement import settle_operation
 from src.application.ports.codex_control_port import CodexControlPort
 from src.core.codex_contract.agent_device_auth_contract import AgentDevicePrincipal
 from src.core.codex_contract.agent_protocol_contract import (
@@ -42,6 +43,7 @@ from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerCapabilityDetail,
     AppServerNotificationName,
 )
+from src.core.codex_contract.app_server_used_contract import CodexCommandAuthorization
 from src.core.codex_contract.approval_contract import (
     CodexApprovalAuditSnapshot,
     CodexApprovalState,
@@ -83,7 +85,8 @@ from src.core.codex_contract.workspace_contract import (
 )
 from src.core.persistence_contract.unit_of_work_contract import PersistenceSession
 from src.core.worktree_contract.worktree_contract import GitWorktreePolicy
-from src.domain.codex.codex_compatibility_policy import CodexCompatibilityResult
+from src.domain.codex.host_status import CodexOperationStatus
+from src.domain.codex.operation_state_policy import CodexOperationStatePolicy
 from src.domain.codex.thread_execution_state import thread_status_for_phase
 from src.domain.codex.thread_title_policy import CodexThreadTitlePolicy
 
@@ -249,7 +252,7 @@ class SyncCodexAgentStateUsecase:
         self,
         host_id: UUID,
         principal: AgentDevicePrincipal,
-        compatibility: CodexCompatibilityResult,
+        compatibility: CodexCommandAuthorization,
     ) -> None:
         """持久化已协商的兼容状态，DB 仍只保存最后已知值。"""
 
@@ -265,8 +268,10 @@ class SyncCodexAgentStateUsecase:
                 ),
                 detail=CodexHostCompatibilityObservationDetail(
                     compatibility=CodexHostCompatibilityDetail(
-                        state=CodexHostCompatibilityState(compatibility.decision.value),
-                        reason_code=compatibility.reason.value,
+                        state=CodexHostCompatibilityState(compatibility.state.value),
+                        reason_code=compatibility.reasons[0] if compatibility.reasons else None,
+                        allowed_commands=tuple(sorted(compatibility.allowed_commands)),
+                        degradation_reasons=compatibility.reasons,
                     )
                 ),
             )
@@ -440,6 +445,7 @@ class SyncCodexAgentStateUsecase:
                     thread_repository.add(thread_state)
                 else:
                     thread_repository.save(thread_state)
+            unit_of_work.flush()
             self._reconcile_operations(
                 session=session,
                 snapshot=snapshot,
@@ -459,19 +465,14 @@ class SyncCodexAgentStateUsecase:
     ) -> CodexAppliedOperationProjection | None:
         """收敛 HTTP 超时后迟到或重连回放的 Agent ack。"""
 
-        if ack.state not in {"received", "executing", "accepted", "completed", "failed", "unknown"}:
+        status = CodexOperationStatePolicy.ack_status(ack.state)
+        if status is None:
             return None
-        if ack.state == "unknown":
-            status = "unknown"
-        elif ack.state == "failed":
-            status = "failed"
-        else:
-            status = "acknowledged"
         return self._update_operation(
             operation_id=ack.operation_id,
-            owner_subject_id=principal.owner_subject_id,
+            command_id=ack.command_id,
+            principal=principal,
             status=status,
-            result_digest=None,
         )
 
     def accept_command_result(
@@ -481,14 +482,6 @@ class SyncCodexAgentStateUsecase:
     ) -> CodexAppliedOperationProjection | None:
         """把 Agent 最终结果收敛到 operation，正文只计算摘要不落库。"""
 
-        if result.outcome == "unknown":
-            return self._update_operation(
-                operation_id=result.operation_id,
-                owner_subject_id=principal.owner_subject_id,
-                status="unknown",
-                result_digest=None,
-                error_code=result.error_code or "codex.command.result_unconfirmed",
-            )
         result_digest = hashlib.sha256(
             json.dumps(
                 result.result,
@@ -497,59 +490,14 @@ class SyncCodexAgentStateUsecase:
                 separators=(",", ":"),
             ).encode("utf-8")
         ).hexdigest()
-        self._materialize_started_thread(result, principal)
-        self._apply_completed_thread_command(result, principal)
         return self._update_operation(
             operation_id=result.operation_id,
-            owner_subject_id=principal.owner_subject_id,
-            status="completed" if result.outcome == "completed" else "failed",
-            result_digest=result_digest,
-            error_code=result.error_code,
+            command_id=result.command_id,
+            principal=principal,
+            status=CodexOperationStatus(result.outcome),
+            result=result,
+            result_digest=result_digest if result.outcome != "unknown" else None,
         )
-
-    def _materialize_started_thread(
-        self,
-        result: CodexAgentCommandResult,
-        principal: AgentDevicePrincipal,
-    ) -> None:
-        """Create a minimal thread index from thread/start's stable id.
-
-        Some App Server versions acknowledge ``thread/start`` before the new
-        session appears in ``thread/list``. The command result is authoritative
-        for the id, so index it immediately and let the next snapshot enrich it.
-        """
-
-        if result.outcome != "completed":
-            return
-        operation_id = UUID(str(result.operation_id))
-        unit_of_work = self._control_port.create_unit_of_work()
-        try:
-            session = unit_of_work.get_session()
-            operation_repository = self._control_port.create_codex_operation_repository(session)
-            operation = operation_repository.get_by_id_and_owner(
-                operation_id,
-                principal.owner_subject_id,
-            )
-            if (
-                operation is None
-                or operation.operation_type != "thread.start"
-                or operation.workspace_id is None
-            ):
-                unit_of_work.rollback()
-                return
-            thread_id = self._read_result_thread_id(result.result)
-            if thread_id is None:
-                unit_of_work.rollback()
-                return
-            operation_repository.save(
-                self._ensure_started_thread_index(session, operation, thread_id, datetime.now(UTC))
-            )
-            unit_of_work.commit()
-        except BaseException:
-            unit_of_work.rollback()
-            raise
-        finally:
-            unit_of_work.dispose()
 
     def _ensure_started_thread_index(
         self,
@@ -602,62 +550,37 @@ class SyncCodexAgentStateUsecase:
             value = thread.get("id")
             if isinstance(value, str) and value:
                 return value
-        value = result.get("threadId")
+        value = result.get("threadId") or result.get("upstreamThreadId")
         return value if isinstance(value, str) and value else None
 
     def _apply_completed_thread_command(
         self,
-        result: CodexAgentCommandResult,
-        principal: AgentDevicePrincipal,
+        session: PersistenceSession,
+        operation: CodexControlOperationSnapshot,
+        now: datetime,
     ) -> None:
-        """App Server 成功后收敛归档或恢复最终状态。"""
-
-        if result.outcome != "completed":
+        if operation.thread_id is None:
             return
-        unit_of_work = self._control_port.create_unit_of_work()
-        try:
-            session = unit_of_work.get_session()
-            operation = self._control_port.create_codex_operation_repository(
-                session
-            ).get_by_id_and_owner(
-                UUID(str(result.operation_id)),
-                principal.owner_subject_id,
+        if operation.operation_type == "thread.start":
+            self._ensure_started_thread_index(session, operation, operation.thread_id, now)
+            return
+        if operation.operation_type not in {
+            CodexProductCommandCode.THREAD_ARCHIVE.value,
+            CodexProductCommandCode.THREAD_UNARCHIVE.value,
+        }:
+            return
+        repository = self._control_port.create_codex_thread_repository(session)
+        thread = repository.get_by_upstream_id_and_owner(
+            operation.host_id, operation.thread_id, operation.owner_subject_id
+        )
+        if thread is None or thread.last_synced_at > now:
+            return
+        archived = operation.operation_type == CodexProductCommandCode.THREAD_ARCHIVE.value
+        repository.save(
+            thread.model_copy(
+                update={"archived": archived, "updated_at": now, "last_synced_at": now}
             )
-            if operation is None or operation.thread_id is None:
-                unit_of_work.commit()
-                return
-            if operation.operation_type not in {
-                CodexProductCommandCode.THREAD_ARCHIVE.value,
-                CodexProductCommandCode.THREAD_UNARCHIVE.value,
-            }:
-                unit_of_work.commit()
-                return
-            repository = self._control_port.create_codex_thread_repository(session)
-            thread = repository.get_by_upstream_id_and_owner(
-                operation.host_id,
-                operation.thread_id,
-                principal.owner_subject_id,
-            )
-            if thread is None:
-                unit_of_work.commit()
-                return
-            archived = operation.operation_type == CodexProductCommandCode.THREAD_ARCHIVE.value
-            now = datetime.now(UTC)
-            repository.save(
-                thread.model_copy(
-                    update={
-                        "archived": archived,
-                        "updated_at": now,
-                        "last_synced_at": now,
-                    }
-                )
-            )
-            unit_of_work.commit()
-        except BaseException:
-            unit_of_work.rollback()
-            raise
-        finally:
-            unit_of_work.dispose()
+        )
 
     def accept_realtime_event(
         self,
@@ -988,82 +911,53 @@ class SyncCodexAgentStateUsecase:
         self,
         *,
         operation_id: UUID,
-        owner_subject_id: str,
-        status: str,
-        result_digest: str | None,
-        error_code: str | None = None,
+        command_id: UUID,
+        principal: AgentDevicePrincipal,
+        status: CodexOperationStatus,
+        result: CodexAgentCommandResult | None = None,
+        result_digest: str | None = None,
     ) -> CodexAppliedOperationProjection | None:
         unit_of_work = self._control_port.create_unit_of_work()
         try:
             session = unit_of_work.get_session()
             repository = self._control_port.create_codex_operation_repository(session)
-            operation = repository.get_by_id_and_owner(operation_id, owner_subject_id)
+            operation = repository.get_by_id_and_owner(operation_id, principal.owner_subject_id)
             if operation is None:
-                # thread.read 等瞬时只读命令不创建控制面 operation。
-                unit_of_work.commit()
+                # 瞬时只读命令不创建控制面 operation。
                 return None
-            if operation.status in {"completed", "failed"} and status == "acknowledged":
-                unit_of_work.commit()
-                return None
+            if operation.command_id != command_id or str(operation.host_id) != principal.host_id:
+                raise PermissionError("Agent回执与原操作身份不一致。")
+            if (
+                result is not None
+                and operation.operation_type == "thread.start"
+                and status is CodexOperationStatus.COMPLETED
+            ):
+                thread_id = self._read_result_thread_id(result.result)
+                if not thread_id or operation.workspace_id is None:
+                    status = CodexOperationStatus.UNKNOWN
+                else:
+                    operation = operation.model_copy(update={"thread_id": thread_id})
             now = datetime.now(UTC)
-            updated_operation = operation.model_copy(
-                update={
-                    "status": status,
-                    "error_code": None
-                    if status == "completed"
-                    else error_code or operation.error_code,
-                    "result_digest": result_digest or operation.result_digest,
-                    "accepted_at": (now if status == "acknowledged" else operation.accepted_at),
-                    "completed_at": (
-                        now if status in {"completed", "failed"} else operation.completed_at
-                    ),
-                    "updated_at": now,
-                }
+            updated = settle_operation(
+                self._control_port,
+                session,
+                operation,
+                status,
+                now,
+                authoritative=result is not None,
+                result_digest=result_digest,
+                error_code=result.error_code if result is not None else None,
             )
-            repository.save(updated_operation)
-            applied_projection = (
-                self._projection_service.apply_accepted(
-                    session=session,
-                    operation=updated_operation,
-                )
-                if status in {"acknowledged", "completed"}
-                else None
-            )
-            outbox_repository = self._control_port.create_codex_command_outbox_repository(session)
-            outbox = outbox_repository.get_by_command_id(operation.command_id)
-            if outbox is not None:
-                outbox_state = {
-                    "acknowledged": CodexCommandOutboxState.ACCEPTED,
-                    "completed": CodexCommandOutboxState.COMPLETED,
-                    "failed": CodexCommandOutboxState.FAILED,
-                    "unknown": CodexCommandOutboxState.UNKNOWN,
-                }.get(status)
-                if outbox_state is not None:
-                    outbox_repository.save(
-                        outbox.model_copy(
-                            update={
-                                "state": outbox_state,
-                                "accepted_at": (
-                                    now
-                                    if outbox_state == CodexCommandOutboxState.ACCEPTED
-                                    else outbox.accepted_at
-                                ),
-                                "completed_at": (
-                                    now
-                                    if outbox_state
-                                    in {
-                                        CodexCommandOutboxState.COMPLETED,
-                                        CodexCommandOutboxState.FAILED,
-                                    }
-                                    else outbox.completed_at
-                                ),
-                                "updated_at": now,
-                                "version": outbox.version + 1,
-                            }
-                        )
+            projection = None
+            if updated is not None and updated.status == status and operation.status != status:
+                if status is CodexOperationStatus.COMPLETED and updated.completed_at == now:
+                    self._apply_completed_thread_command(session, updated, now)
+                if status in {CodexOperationStatus.ACKNOWLEDGED, CodexOperationStatus.COMPLETED}:
+                    projection = self._projection_service.apply_accepted(
+                        session=session, operation=updated
                     )
             unit_of_work.commit()
-            return applied_projection
+            return projection
         except BaseException:
             unit_of_work.rollback()
             raise
@@ -1077,95 +971,152 @@ class SyncCodexAgentStateUsecase:
         snapshot: CodexAgentStateSnapshot,
         owner_subject_id: str,
     ) -> None:
-        """用 Agent 本地账本收敛断线期间的 operation，未知结果禁止自动重试。"""
+        """只依据明确的账本或上游实证对账，分页缺项不能证明未执行。"""
 
         repository = self._control_port.create_codex_operation_repository(session)
-        outbox_repository = self._control_port.create_codex_command_outbox_repository(session)
+        outbox = self._control_port.create_codex_command_outbox_repository(session)
+        threads = self._control_port.create_codex_thread_repository(session)
         now = snapshot.captured_at
         for raw in snapshot.pending_commands:
             command_id = raw.get("command_id")
-            if not isinstance(command_id, str):
+            if not isinstance(command_id, str) or not isinstance(raw.get("operation_id"), str):
                 continue
             try:
                 operation = repository.get_by_host_and_command_id(
-                    snapshot.host_id,
-                    UUID(command_id),
+                    snapshot.host_id, UUID(command_id)
                 )
             except ValueError:
                 continue
-            if operation is None or operation.owner_subject_id != owner_subject_id:
-                continue
             if (
-                operation.status in {"completed", "failed", "cancelled"}
-                or operation.updated_at > now
+                operation is None
+                or operation.owner_subject_id != owner_subject_id
+                or raw.get("operation_id") != str(operation.operation_id)
+                or raw.get("command_kind", raw.get("command_type")) != operation.operation_type
             ):
                 continue
             state = raw.get("state")
-            if state in {"received", "executing", "accepted"}:
-                continue
             summary = raw.get("result_summary")
-            recovered_thread_id = (
-                summary.get("upstream_thread_id") if isinstance(summary, dict) else None
-            )
-            if state == "completed":
-                target_status = "completed"
-                error_code = None
-            elif state == "failed":
-                target_status = "failed"
-                error_code = operation.error_code or "agent_command_failed"
-            else:
-                target_status = "unknown"
-                error_code = "agent_reconciliation_required"
-            updated_operation = operation.model_copy(
-                update={
-                    "status": target_status,
-                    "thread_id": recovered_thread_id
-                    if isinstance(recovered_thread_id, str)
-                    else operation.thread_id,
-                    "error_code": error_code,
-                    "updated_at": now,
-                    "completed_at": now if target_status in {"completed", "failed"} else None,
-                }
-            )
-            if target_status == "completed" and operation.operation_type == "thread.start":
-                if not isinstance(recovered_thread_id, str):
+            thread_id = summary.get("upstream_thread_id") if isinstance(summary, dict) else None
+            turn_id = summary.get("upstream_turn_id") if isinstance(summary, dict) else None
+            outcome = summary.get("outcome_code") if isinstance(summary, dict) else None
+            expired = operation.ack_deadline_at is not None and operation.ack_deadline_at <= now
+            if state == "received" and outcome == "interrupted_before_execution":
+                if operation.updated_at > now:
                     continue
-                updated_operation = self._ensure_started_thread_index(
-                    session, updated_operation, recovered_thread_id, now
-                )
-            repository.save(updated_operation)
-            if target_status == "completed":
-                self._projection_service.apply_accepted(
-                    session=session,
-                    operation=updated_operation,
-                )
-            outbox = outbox_repository.get_by_command_id(operation.command_id)
-            if outbox is not None:
-                outbox_state = {
-                    "completed": CodexCommandOutboxState.COMPLETED,
-                    "failed": CodexCommandOutboxState.FAILED,
-                    "unknown": CodexCommandOutboxState.UNKNOWN,
-                }[target_status]
-                outbox_repository.save(
-                    outbox.model_copy(
-                        update={
-                            "state": outbox_state,
-                            "completed_at": (
-                                now
-                                if outbox_state
-                                in {
-                                    CodexCommandOutboxState.COMPLETED,
-                                    CodexCommandOutboxState.FAILED,
+                if expired:
+                    state = "failed"
+                elif operation.status in {
+                    CodexOperationStatus.DISPATCHED,
+                    CodexOperationStatus.ACKNOWLEDGED,
+                    CodexOperationStatus.TIMED_OUT,
+                }:
+                    # 在收到 ACK 后掉电，旧 outbox 可能已停止扫描。仅唤醒同一条加密命令。
+                    existing = outbox.get_by_command_id(operation.command_id, for_update=True)
+                    if (
+                        existing is not None
+                        and existing.state is CodexCommandOutboxState.ACCEPTED
+                        and existing.updated_at <= now
+                        and existing.expires_at > now
+                    ):
+                        outbox.save(
+                            existing.model_copy(
+                                update={
+                                    "state": CodexCommandOutboxState.DEFERRED,
+                                    "available_at": now,
+                                    "updated_at": now,
                                 }
-                                else outbox.completed_at
                             ),
-                            "updated_at": now,
-                            "version": outbox.version + 1,
-                        }
-                    )
+                            expected_version=existing.version,
+                        )
+                    continue
+            if state not in ("completed", "failed", "unknown"):
+                continue
+            if (
+                operation.status not in CodexOperationStatePolicy.TERMINAL
+                and operation.updated_at > now
+            ):
+                continue
+            if isinstance(thread_id, str) and thread_id:
+                if operation.thread_id and operation.thread_id != thread_id:
+                    continue
+                recovered = threads.get_by_upstream_id_and_owner(
+                    operation.host_id, thread_id, owner_subject_id
                 )
-        # 快照只证明显式携带的账本状态。缺项可能仍在传输中、已分页或已经完成，
-        # 不能将其推断为 unknown；过期查询使用原命令 deadline 显示未确认。
+                if recovered is not None and recovered.workspace_id != operation.workspace_id:
+                    continue
+                if state == "unknown":
+                    if (
+                        operation.operation_type == "turn.start"
+                        and isinstance(turn_id, str)
+                        and turn_id
+                    ):
+                        if recovered is not None:
+                            matches_runtime = recovered.active_turn_id == turn_id or (
+                                recovered.turn_runtime is not None
+                                and recovered.turn_runtime.turn_id == turn_id
+                            )
+                            if outcome == "upstream_turn_verified" or (
+                                matches_runtime
+                                and outcome not in {"execution_root_unverified", "upstream_turn_absent"}
+                            ):
+                                state = "completed"
+                            elif outcome == "upstream_turn_absent" and expired and not matches_runtime:
+                                state = "failed"
+                    elif operation.operation_type == "thread.start":
+                        if outcome == "upstream_thread_verified" or (
+                            recovered is not None
+                            and recovered.last_synced_at == now
+                            and outcome != "execution_root_unverified"
+                        ):
+                            state = "completed"
+                        elif recovered is None and outcome == "upstream_thread_absent" and expired:
+                            state = "failed"
+                    elif (
+                        operation.operation_type in {"thread.archive", "thread.unarchive"}
+                        and recovered is not None
+                        and recovered.last_synced_at == now
+                        and recovered.archived == (operation.operation_type == "thread.archive")
+                    ):
+                        state = "completed"
+                if state == "completed" and operation.operation_type == "thread.start":
+                    operation = operation.model_copy(update={"thread_id": thread_id})
+            if (
+                state == "completed"
+                and operation.operation_type == "thread.start"
+                and not operation.thread_id
+            ):
+                state = "unknown"
+            target = CodexOperationStatus(str(state))
+            if operation.status == target:
+                continue
+            if (
+                operation.status in CodexOperationStatePolicy.TERMINAL
+                and target not in CodexOperationStatePolicy.TERMINAL
+            ):
+                continue
+            updated = settle_operation(
+                self._control_port,
+                session,
+                operation,
+                target,
+                now,
+                authoritative=True,
+                error_code=(
+                    "agent_reconciliation_required"
+                    if state == "unknown"
+                    else "agent_command_failed"
+                    if state == "failed"
+                    else None
+                ),
+            )
+            if (
+                updated is not None
+                and operation.status != "completed"
+                and updated.status == "completed"
+                and updated.completed_at == now
+            ):
+                self._apply_completed_thread_command(session, updated, now)
+                self._projection_service.apply_accepted(session=session, operation=updated)
 
     def _build_workspace_snapshot(
         self,

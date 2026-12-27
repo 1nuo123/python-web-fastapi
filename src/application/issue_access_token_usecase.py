@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -26,6 +27,7 @@ from src.domain.auth.auth_error_code import AuthErrorCode
 
 ACCOUNT_DISABLED_MESSAGE = "账号已停用。"
 INVALID_CREDENTIAL_MESSAGE = "用户名或密码错误。"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -125,7 +127,16 @@ class IssueAccessTokenUsecase:
             )
             # 只有令牌签发与刷新令牌会话同时成功后才提交事务。
             unit_of_work.commit()
-            auth_failure_throttle.clear_issue_access_token_failures(credential_input.username)
+            try:
+                auth_failure_throttle.clear_issue_access_token_failures(credential_input.username)
+            except Exception as exc:
+                logger.warning(
+                    "访问令牌签发提交后清理失败节流缓存降级，跳过缓存清理。",
+                    extra={
+                        "event_name": "auth.issue_token.throttle_clear_degraded",
+                        "error_type": type(exc).__name__,
+                    },
+                )
             return issued_token_bundle.response_payload
         except HttpFaultException:
             # 业务异常也需要回滚，防止密码升级等半途写入。

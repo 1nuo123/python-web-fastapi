@@ -60,11 +60,17 @@ class SettingsReloadCoordinatorStub:
             digest=TEST_DIGEST,
         )
 
-    def apply_admin_settings_reload(self) -> AdminSettingsReloadResultSnapshot:
+    def apply_admin_settings_reload(
+        self,
+        *,
+        expected_digest: str,
+        expected_active_version: str | None = None,
+    ) -> AdminSettingsReloadResultSnapshot:
         """
         执行配置热更新。
         """
 
+        _ = expected_digest, expected_active_version
         self.reload_called = True
         return self.reload_result
 
@@ -95,7 +101,7 @@ class TestAdminSettingsUsecaseUnit:
         coordinator = SettingsReloadCoordinatorStub()
         result = ApplyAdminSettingsReloadUsecase(
             admin_settings_reload_port=coordinator,
-        ).execute()
+        ).execute(expected_digest=TEST_DIGEST)
 
         assert result.success is True
         assert result.rolled_back is False
@@ -151,4 +157,4 @@ class TestAdminSettingsUsecaseUnit:
 
         return ApplyAdminSettingsReloadUsecase(
             admin_settings_reload_port=SettingsReloadCoordinatorStub(reload_result),
-        ).execute()
+        ).execute(expected_digest=TEST_DIGEST)

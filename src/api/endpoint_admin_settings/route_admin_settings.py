@@ -20,12 +20,7 @@ from src.api.endpoint_admin_settings.contract_admin_settings import (
     AdminSettingsReloadResultEnvelope,
     AdminSettingsReloadResultPayload,
 )
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.core.auth_contract.authenticated_principal_contract import (
     AuthenticatedPrincipal,
 )
@@ -36,7 +31,8 @@ from src.core.http_contract.request_execution_contract import (
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
 from src.core.http_contract.web_bundle_contract import ApplicationModuleName, WebBundle
 from src.domain.auth.admin_route_authorization_policy import (
-    ADMIN_SETTINGS_RELOAD_AUTHORIZATION_REQUIREMENT,
+    ADMIN_SETTINGS_MANAGE_AUTHORIZATION_REQUIREMENT,
+    ADMIN_SETTINGS_READ_AUTHORIZATION_REQUIREMENT,
 )
 from src.infrastructure.resource_mount.shared_resource_constants import (
     ADMIN_AUDIT_OPERATION_SETTINGS_RELOAD,
@@ -75,35 +71,42 @@ class AdminSettingsRouteCatalog:
             self.read_reload_candidate,
             methods=[ADMIN_SETTINGS_METHOD_GET],
             response_model=ResponseEnvelope[AdminSettingsReloadCandidateEnvelope],
-            dependencies=[Depends(self.require_settings_reload)],
+            dependencies=[Depends(self.require_settings_read)],
         )
         self.router.add_api_route(
             ADMIN_SETTINGS_RELOAD_PATH,
             self.apply_reload,
             methods=[ADMIN_SETTINGS_METHOD_POST],
             response_model=ResponseEnvelope[AdminSettingsReloadResultEnvelope],
-            dependencies=[Depends(self.require_settings_reload)],
+            dependencies=[Depends(self.require_settings_manage)],
         )
 
-    async def require_settings_reload(
+    async def require_settings_read(
         self,
         request: Request,
         _credentials: HTTPAuthorizationCredentials | None = Security(ADMIN_SETTINGS_BEARER_SCHEME),
     ) -> None:
         """
-        校验管理员配置热更新权限。
-
-        :param request: 当前 HTTP 请求对象。
-        :type request: Request
-        :param _credentials: OpenAPI Bearer 安全声明载荷。
-        :type _credentials: HTTPAuthorizationCredentials | None
-        :returns: 无返回值。
-        :rtype: None
+        校验管理员配置热更新候选读取权限（system:read）。
         """
 
         self._accessor.read_authorized_principal(
             request,
-            ADMIN_SETTINGS_RELOAD_AUTHORIZATION_REQUIREMENT,
+            ADMIN_SETTINGS_READ_AUTHORIZATION_REQUIREMENT,
+        )
+
+    async def require_settings_manage(
+        self,
+        request: Request,
+        _credentials: HTTPAuthorizationCredentials | None = Security(ADMIN_SETTINGS_BEARER_SCHEME),
+    ) -> None:
+        """
+        校验管理员配置热更新执行权限（system:manage）。
+        """
+
+        self._accessor.read_authorized_principal(
+            request,
+            ADMIN_SETTINGS_MANAGE_AUTHORIZATION_REQUIREMENT,
         )
 
     async def read_reload_candidate(
@@ -142,28 +145,27 @@ class AdminSettingsRouteCatalog:
     async def apply_reload(
         self,
         request: Request,
-        _command: AdminSettingsReloadRequestEnvelope,
+        command: AdminSettingsReloadRequestEnvelope,
     ) -> ResponseEnvelope[AdminSettingsReloadResultEnvelope]:
         """
         执行管理员配置热更新。
 
         :param request: 当前 HTTP 请求对象。
         :type request: Request
-        :param _command: 管理员配置热更新请求信封。
-        :type _command: AdminSettingsReloadRequestEnvelope
+        :param command: 管理员配置热更新请求信封。
+        :type command: AdminSettingsReloadRequestEnvelope
         :returns: 管理员配置热更新结果响应。
         :rtype: ResponseEnvelope[AdminSettingsReloadResultEnvelope]
         """
 
-        principal = self._accessor.read_authorized_principal(
-            request,
-            ADMIN_SETTINGS_RELOAD_AUTHORIZATION_REQUIREMENT,
-        )
+        principal = self._accessor.read_authenticated_principal(request)
         result = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_SETTINGS_REQUEST_EXECUTION_NAME,
             callable_object=self._accessor.read_apply_admin_settings_reload_usecase(
                 request
             ).execute,
+            expected_digest=command.detail.expected_digest,
+            expected_active_version=command.detail.expected_active_version,
         )
         if result.success:
             self._record_settings_reload_audit(
@@ -197,15 +199,6 @@ class AdminSettingsRouteCatalog:
 
         审计事件类型为 ``ADMIN_IDENTITY_CHANGED``，操作名固定为
         ``settings_reload``，经审计关键即时落库路径持久化。
-
-        :param request: 当前 HTTP 请求对象。
-        :type request: Request
-        :param principal: 已授权操作主体。
-        :type principal: AuthenticatedPrincipal
-        :param target_id: 生效的候选版本标识；缺失时回退到固定目标标识。
-        :type target_id: str | None
-        :returns: 无返回值。
-        :rtype: None
         """
 
         resource_mount = self._accessor.read_resource_mount(request)
@@ -228,19 +221,12 @@ class AdminSettingsBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.ADMIN_SETTINGS.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供管理员配置热更新模块信封。
-
-        :returns: Web 模块提供者信封。
-        :rtype: WebBundleProviderEnvelope
+        提供管理员配置热更新模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=AdminSettingsRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=AdminSettingsRouteCatalog().router,
         )

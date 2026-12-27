@@ -5,10 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
-import ssl
 import sys
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -18,10 +15,16 @@ import httpx
 import uvicorn
 from websockets.asyncio.client import connect
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from scripts.codex.acceptance.windows_connection import certificate
+from scripts.codex.acceptance._support import (
+    acceptance_temp_state_dir,
+    allocate_free_loopback_port,
+    async_login_browser_admin,
+    build_tls_ssl_context,
+    generate_loopback_tls_certificate,
+    websocket_endpoint,
+)
 from src.api.testing.test_app_factory import TestAppFactory
 from src.core.codex_contract.device_key_contract import DeviceKeyState
 from src.core.codex_contract.realtime_event_contract import CodexRealtimeEventType
@@ -30,18 +33,20 @@ from src.infrastructure.codex_agent.agent_connection_ticket_provider import (
     AgentConnectionTicketProvider,
 )
 from src.infrastructure.codex_agent.agent_setup import CodexAgentSetupUsecase, WindowsEnrollmentUi
-from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 from src.infrastructure.codex_agent.windows_dpapi_device_key_store import (
-    WindowsDpapiDeviceKeyStore,
     WindowsCurrentUserAclEnforcer,
+    WindowsDpapiDeviceKeyStore,
 )
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 async def redis_live(report):
     from redis.asyncio import Redis
-    from src.infrastructure.streaming.redis_stream_state_store import RedisStreamStateStore
-    from src.infrastructure.codex.codex_realtime_stream_adapter import CodexRealtimeStreamAdapter
+
     from src.infrastructure.codex.codex_browser_event_hub import CodexBrowserEventHub
+    from src.infrastructure.codex.codex_realtime_stream_adapter import CodexRealtimeStreamAdapter
+    from src.infrastructure.streaming.redis_stream_state_store import RedisStreamStateStore
 
     client = Redis.from_url("redis://127.0.0.1:16379", decode_responses=True)
     prefix = "codex-acceptance-" + uuid4().hex
@@ -109,13 +114,9 @@ async def main() -> None:
     report = {"started_at": datetime.now(UTC).isoformat(), "checks": [], "passed": False}
     output = ROOT / "artifacts/codex-connection/enrollment-realtime.json"
     os.environ["AUTH_BOOTSTRAP_ADMIN_PASSWORD"] = "admin"
-    with tempfile.TemporaryDirectory(prefix="codex-enrollment-e2e-") as directory:
-        root = Path(directory)
-        cert, key = certificate(root)
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        listener.close()
+    with acceptance_temp_state_dir(prefix="codex-enrollment-e2e-") as root:
+        cert, key = generate_loopback_tls_certificate(root)
+        port = allocate_free_loopback_port()
         origin = f"https://127.0.0.1:{port}"
         app = TestAppFactory().create(
             overrides={"runtime": {"web": {"cors": {"allow_origins": [origin]}}}}
@@ -138,28 +139,25 @@ async def main() -> None:
                     await serving
                 await asyncio.sleep(0.05)
             runtime = app.state.container.resource_mount.get_codex_control_runtime()
-            tls = ssl.create_default_context(cafile=str(cert))
+            tls = build_tls_ssl_context(cert)
             async with httpx.AsyncClient(
                 base_url=origin, verify=tls, trust_env=False, timeout=20
             ) as client:
 
+                token_value = await async_login_browser_admin(client, origin=origin)
+                browser_headers = {
+                    "Authorization": "Bearer " + token_value,
+                    "Origin": origin,
+                }
+
                 async def post(path, body, *, browser=False):
                     response = await client.post(
-                        path, json=body, headers=browser_headers if browser else {}
+                        path,
+                        json=body,
+                        headers=browser_headers if browser else {"Authorization": ""},
                     )
                     response.raise_for_status()
                     return response.json()
-
-                login = await client.post(
-                    "/auth/browser/token",
-                    json={"username": "admin", "password": "admin"},
-                    headers={"Origin": origin},
-                )
-                login.raise_for_status()
-                browser_headers = {
-                    "Authorization": "Bearer " + login.json()["data"]["access_token"],
-                    "Origin": origin,
-                }
                 header = {
                     "kind": "codex_enrollment_intent",
                     "schema_version": "1.0",
@@ -299,18 +297,14 @@ async def main() -> None:
                         issued=None,
                     )
                 )
-                profile = AppServerManifestRegistry().recommended_manifest()
                 settings = await setup.execute(
                     config_path=config_path,
                     api_url=origin,
-                    websocket_url=origin.replace("https:", "wss:")
-                    + "/internal/codex-agents/connect",
+                    websocket_url=websocket_endpoint(origin, "/internal/codex-agents/connect"),
                     display_name="E2E isolated computer",
                     platform="windows",
                     workspace=None,
-                    expected_codex_version=profile.header.codex_version,
                     agent_version="0.1.40",
-                    schema_digest=profile.detail.json_schema_bundle_sha256,
                 )
                 assert settings.agent.host_id == host_id and settings.agent.key_id == key_id
                 assert attempts.read() is None and config_path.is_file()
@@ -347,9 +341,8 @@ async def main() -> None:
                     ticket = (await post("/codex/realtime-tickets", None, browser=True))["data"][
                         "ticket"
                     ]
-                    url = (
-                        origin.replace("https:", "wss:")
-                        + f"/codex/events?ticket={ticket}&cursor={after_cursor}"
+                    url = websocket_endpoint(
+                        origin, f"/codex/events?ticket={ticket}&cursor={after_cursor}"
                     )
                     count = 0
                     last = after_cursor

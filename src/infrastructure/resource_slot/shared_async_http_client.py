@@ -83,7 +83,12 @@ class SharedAsyncHttpClient:
 
         self._transport.set_validator(hook.get_validator())
         self._transport.set_denial_event_emitter(hook.emit_denied_event)
-        self._client.event_hooks["request"].append(hook)
+        request_hooks = self._client.event_hooks["request"]
+        for index, installed in enumerate(request_hooks):
+            if isinstance(installed, AsyncOutboundUrlSafetyHook):
+                request_hooks[index] = hook
+                return
+        request_hooks.append(hook)
 
     async def close(self) -> None:
         """

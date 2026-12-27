@@ -4,28 +4,29 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from pydantic import JsonValue
 
-from src.core.codex_contract.agent_protocol_contract import (
-    CodexAgentApprovalOpened,
-    CodexAgentCommand,
+from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
+from src.core.codex_contract.agent_protocol_v2_contract import (
+    AgentApprovalOpenedEventDetail,
+    AgentEventDetail,
+    AgentPendingApprovalSnapshot,
 )
 from src.core.codex_contract.approval_contract import CodexApprovalDecision
-from src.core.codex_contract.connection_session_contract import (
-    CodexConnectionFrame,
-    CodexConnectionProtocolVersion,
-)
+from src.infrastructure.codex_agent.agent_app_server_coordinator import AgentGenerationFence
+from src.infrastructure.codex_agent.agent_approval_tracker import AgentApprovalTracker
 from src.infrastructure.codex_agent.agent_control_channel import AgentControlChannel
 
 
 class _RecordingSender:
     def __init__(self) -> None:
-        self.frames: list[CodexConnectionFrame] = []
+        self.opened: list[AgentPendingApprovalSnapshot] = []
 
-    async def send(self, frame: CodexConnectionFrame) -> None:
-        self.frames.append(frame)
+    async def send(self, event: AgentEventDetail, instance_id: str) -> None:
+        if isinstance(event, AgentApprovalOpenedEventDetail):
+            self.opened.append(event.approval)
 
 
 class _RecordingClient:
@@ -47,34 +48,24 @@ class _RecordingClient:
 
 def _build_approval_test_channel(
     *,
-    host_id: UUID,
     sender: _RecordingSender,
     client: _RecordingClient,
 ) -> AgentControlChannel:
     """构造只覆盖审批收发边界的 Agent 通道，避免启动真实进程和网络。"""
 
     channel = AgentControlChannel.__new__(AgentControlChannel)
-    setattr(channel, "_settings", SimpleNamespace(agent=SimpleNamespace(host_id=host_id)))
-    setattr(
-        channel,
-        "_supervisor",
-        SimpleNamespace(handle=SimpleNamespace(instance_id="app-server-1", client=client)),
+    instance_id = str(uuid4())
+    handle = SimpleNamespace(instance_id=instance_id, client=client)
+    supervisor = SimpleNamespace(evaluation=SimpleNamespace(allowed_commands={"approval.decision"}))
+    coordinator = SimpleNamespace(handle=handle, current_handle=handle, supervisor=supervisor)
+    fence = AgentGenerationFence(connection_epoch=1, app_server_instance_id=instance_id)
+    tracker = AgentApprovalTracker(
+        fence=fence, event_emitter=sender.send, warning_emitter=channel._noop_approval_warning
     )
-    setattr(channel, "_pending_approvals", {})
-    setattr(channel, "_protocol_version", CodexConnectionProtocolVersion.V1)
-
-    async def send_frame(
-        frame: CodexConnectionFrame,
-        *,
-        seq: int | None = None,
-        retain_until_ack: bool = False,
-    ) -> None:
-        """记录审批打开事件，忽略断线重放专用元数据。"""
-
-        del seq, retain_until_ack
-        await sender.send(frame)
-
-    setattr(channel, "_send_or_buffer", send_frame)
+    setattr(channel, "_app_server_coordinator", coordinator)
+    setattr(channel, "_fence", fence)
+    setattr(channel, "_approval_tracker", tracker)
+    setattr(channel, "_resolve_active_event_instance_id", lambda: instance_id)
     return channel
 
 
@@ -122,20 +113,18 @@ def test_command_and_file_change_base_decisions_reply_with_official_value() -> N
             sender = _RecordingSender()
             client = _RecordingClient()
             channel = _build_approval_test_channel(
-                host_id=host_id,
                 sender=sender,
                 client=client,
             )
-            await channel._accept_app_server_request(
-                request_id,
-                method,
-                {
-                    "threadId": "thread-1",
-                    "turnId": "turn-1",
-                    "itemId": "item-1",
-                },
-            )
-            opened = CodexAgentApprovalOpened.model_validate(sender.frames[0].payload)
+            params: dict[str, JsonValue] = {
+                "threadId": "thread-1",
+                "turnId": "turn-1",
+                "itemId": "item-1",
+            }
+            if method == "item/fileChange/requestApproval":
+                params["fileChanges"] = {"notes.txt": {"type": "modified", "addedLines": 1}}
+            await channel._accept_app_server_request(request_id, method, params)
+            opened = sender.opened[0]
             await channel._reply_approval(
                 CodexAgentCommand(
                     command_id=uuid4(),
@@ -143,7 +132,11 @@ def test_command_and_file_change_base_decisions_reply_with_official_value() -> N
                     host_id=host_id,
                     request_digest="f" * 64,
                     command_type="approval.decision",
-                    params={"approvalId": str(opened.approval_id), "decision": decision},
+                    params={
+                        "approvalId": str(opened.approval_id),
+                        "approvalVersion": opened.version,
+                        "decision": decision,
+                    },
                     deadline=opened.expires_at,
                 )
             )
@@ -158,7 +151,6 @@ def test_permissions_accept_once_maps_to_turn_scope() -> None:
         sender = _RecordingSender()
         client = _RecordingClient()
         channel = _build_approval_test_channel(
-            host_id=host_id,
             sender=sender,
             client=client,
         )
@@ -181,11 +173,11 @@ def test_permissions_accept_once_maps_to_turn_scope() -> None:
                 "permissions": requested_permissions,
             },
         )
-        opened = CodexAgentApprovalOpened.model_validate(sender.frames[0].payload)
+        opened = sender.opened[0]
         assert opened.approval_kind == "permissions"
-        assert opened.risk_level == "high"
+        assert opened.display.risk_level == "high"
         assert "private" not in opened.model_dump_json()
-        assert opened.display_summary.allowed_actions == (
+        assert opened.display.allowed_actions == (
             "accept",
             "acceptForSession",
             "decline",
@@ -198,7 +190,11 @@ def test_permissions_accept_once_maps_to_turn_scope() -> None:
                 host_id=host_id,
                 request_digest="a" * 64,
                 command_type="approval.decision",
-                params={"approvalId": str(opened.approval_id), "decision": "accept"},
+                params={
+                    "approvalId": str(opened.approval_id),
+                    "approvalVersion": opened.version,
+                    "decision": "accept",
+                },
                 deadline=opened.expires_at,
             )
         )
@@ -222,7 +218,6 @@ def test_permissions_accept_session_maps_to_session_scope() -> None:
         sender = _RecordingSender()
         client = _RecordingClient()
         channel = _build_approval_test_channel(
-            host_id=host_id,
             sender=sender,
             client=client,
         )
@@ -238,7 +233,7 @@ def test_permissions_accept_session_maps_to_session_scope() -> None:
                 "permissions": {"network": {"enabled": True}},
             },
         )
-        opened = CodexAgentApprovalOpened.model_validate(sender.frames[0].payload)
+        opened = sender.opened[0]
         await channel._reply_approval(
             CodexAgentCommand(
                 command_id=uuid4(),
@@ -248,6 +243,7 @@ def test_permissions_accept_session_maps_to_session_scope() -> None:
                 command_type="approval.decision",
                 params={
                     "approvalId": str(opened.approval_id),
+                    "approvalVersion": opened.version,
                     "decision": "acceptForSession",
                 },
                 deadline=opened.expires_at,
@@ -267,7 +263,6 @@ def test_permissions_decline_maps_to_empty_profile() -> None:
         sender = _RecordingSender()
         client = _RecordingClient()
         channel = _build_approval_test_channel(
-            host_id=host_id,
             sender=sender,
             client=client,
         )
@@ -283,7 +278,7 @@ def test_permissions_decline_maps_to_empty_profile() -> None:
                 "permissions": {"network": {"enabled": True}},
             },
         )
-        opened = CodexAgentApprovalOpened.model_validate(sender.frames[0].payload)
+        opened = sender.opened[0]
         await channel._reply_approval(
             CodexAgentCommand(
                 command_id=uuid4(),
@@ -293,6 +288,7 @@ def test_permissions_decline_maps_to_empty_profile() -> None:
                 command_type="approval.decision",
                 params={
                     "approvalId": str(opened.approval_id),
+                    "approvalVersion": opened.version,
                     "decision": "decline",
                 },
                 deadline=opened.expires_at,
@@ -310,7 +306,6 @@ def test_command_amendment_reply_uses_only_the_pending_official_proposal() -> No
         sender = _RecordingSender()
         client = _RecordingClient()
         channel = _build_approval_test_channel(
-            host_id=host_id,
             sender=sender,
             client=client,
         )
@@ -326,8 +321,8 @@ def test_command_amendment_reply_uses_only_the_pending_official_proposal() -> No
                 "proposedExecpolicyAmendment": ["npm test"],
             },
         )
-        opened = CodexAgentApprovalOpened.model_validate(sender.frames[0].payload)
-        assert "acceptWithExecpolicyAmendment" in opened.display_summary.allowed_actions
+        opened = sender.opened[0]
+        assert "acceptWithExecpolicyAmendment" in opened.display.allowed_actions
         await channel._reply_approval(
             CodexAgentCommand(
                 command_id=uuid4(),
@@ -337,6 +332,7 @@ def test_command_amendment_reply_uses_only_the_pending_official_proposal() -> No
                 command_type="approval.decision",
                 params={
                     "approvalId": str(opened.approval_id),
+                    "approvalVersion": opened.version,
                     "decision": "acceptWithExecpolicyAmendment",
                 },
                 deadline=opened.expires_at,
@@ -363,7 +359,6 @@ def test_command_network_amendment_reply_uses_the_single_official_proposal() -> 
         sender = _RecordingSender()
         client = _RecordingClient()
         channel = _build_approval_test_channel(
-            host_id=host_id,
             sender=sender,
             client=client,
         )
@@ -379,8 +374,8 @@ def test_command_network_amendment_reply_uses_the_single_official_proposal() -> 
                 "proposedNetworkPolicyAmendments": [{"action": "allow", "host": "api.example.com"}],
             },
         )
-        opened = CodexAgentApprovalOpened.model_validate(sender.frames[0].payload)
-        assert "applyNetworkPolicyAmendment" in opened.display_summary.allowed_actions
+        opened = sender.opened[0]
+        assert "applyNetworkPolicyAmendment" in opened.display.allowed_actions
         await channel._reply_approval(
             CodexAgentCommand(
                 command_id=uuid4(),
@@ -390,6 +385,7 @@ def test_command_network_amendment_reply_uses_the_single_official_proposal() -> 
                 command_type="approval.decision",
                 params={
                     "approvalId": str(opened.approval_id),
+                    "approvalVersion": opened.version,
                     "decision": "applyNetworkPolicyAmendment",
                 },
                 deadline=opened.expires_at,

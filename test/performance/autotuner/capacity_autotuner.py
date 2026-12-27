@@ -17,7 +17,7 @@ from loguru import logger
 from psutil import AccessDenied, NoSuchProcess, Process, ZombieProcess
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.infrastructure.evidence.code_baseline_calculator import CodeBaselineCalculator
+from scripts.evidence.code_baseline_calculator import CodeBaselineCalculator
 
 TUNING_SCHEMA_VERSION = "1.0"
 TUNING_TRIAL_HEADER_KIND = "tuning_trial_header"

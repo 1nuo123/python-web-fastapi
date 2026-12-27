@@ -431,21 +431,36 @@ class SecurityEventBuilder:
     ) -> SecurityEventEnvelope:
         """
         构建管理员身份变更安全事件。
+        """
 
-        :param request: 当前请求。
-        :type request: Request
-        :param actor_subject_id: 操作者主体标识。
-        :type actor_subject_id: str
-        :param operation_name: 操作名称。
-        :type operation_name: str
-        :param target_kind: 目标类型。
-        :type target_kind: str
-        :param target_id: 目标标识。
-        :type target_id: str
-        :param status_code: HTTP 状态码。
-        :type status_code: int | HTTPStatus
-        :returns: 安全事件信封。
-        :rtype: SecurityEventEnvelope
+        request_scope = self._read_request_scope(request)
+        return self.build_admin_identity_changed_event_from_metadata(
+            request_id=request_scope.request_id,
+            trace_id=request_scope.trace_id,
+            request_path=request.url.path,
+            request_method=request.method,
+            actor_subject_id=actor_subject_id,
+            operation_name=operation_name,
+            target_kind=target_kind,
+            target_id=target_id,
+            status_code=status_code,
+        )
+
+    def build_admin_identity_changed_event_from_metadata(
+        self,
+        *,
+        request_id: str,
+        trace_id: str | None,
+        request_path: str,
+        request_method: str,
+        actor_subject_id: str,
+        operation_name: str,
+        target_kind: str,
+        target_id: str,
+        status_code: int | HTTPStatus = HTTPStatus.OK,
+    ) -> SecurityEventEnvelope:
+        """
+        基于不可变请求元数据构建管理员身份变更安全事件（供同事务持久审计复用）。
         """
 
         detail = AdminIdentitySecurityEventDetail(
@@ -454,7 +469,6 @@ class SecurityEventBuilder:
             target_id=target_id,
             actor_subject_id=actor_subject_id,
         )
-        request_scope = self._read_request_scope(request)
         return SecurityEventEnvelope(
             header=self._build_header(
                 event_type=SecurityEventType.ADMIN_IDENTITY_CHANGED,
@@ -462,10 +476,10 @@ class SecurityEventBuilder:
                 severity=SecurityEventSeverity.INFO,
                 decision=SecurityEventDecision.RECORD_ONLY,
                 reason_code=SecurityEventType.ADMIN_IDENTITY_CHANGED.value,
-                request_id=request_scope.request_id,
-                trace_id=request_scope.trace_id,
-                path=request.url.path,
-                method=request.method,
+                request_id=request_id,
+                trace_id=trace_id,
+                path=request_path,
+                method=request_method,
                 status_code=int(status_code),
                 subject_id=actor_subject_id,
                 policy_name=SECURITY_EVENT_POLICY_DEFAULT,

@@ -2,24 +2,29 @@
 
 from __future__ import annotations
 
-import asyncio
+import hashlib
 from enum import StrEnum
 from pathlib import Path
 from uuid import UUID
 
-from src.application.ports.artifact_release_port import TufTargetReaderPort
 from src.core.artifact_release_contract.artifact_contract import ArtifactActivationRecord
 from src.core.codex_contract.agent_release_manifest_contract import (
-    CodexAgentReleaseManifestEnvelope,
     parse_agent_release_version,
 )
+from src.infrastructure.artifact_release.staging_store import finish_before_cancel
 from src.infrastructure.codex_agent.agent_deployment_profile import AgentDeploymentProfile
+from src.infrastructure.codex_agent.agent_executable_selector import WindowsAgentFileVersionReader
 from src.infrastructure.codex_agent.agent_release_runtime import CodexAgentReleaseRuntime
 from src.infrastructure.process.windows_subprocess_launcher import (
+    WindowsCommandProcessExtension,
     WindowsSubprocessLauncher,
     WindowsSubprocessLogCategory,
     WindowsSubprocessRequest,
 )
+
+
+class AgentSecurityVersionBlocked(PermissionError):
+    """当前版本低于已确认的安全下限且无法完成升级。"""
 
 
 class AgentStartupUpdateState(StrEnum):
@@ -48,23 +53,6 @@ class AgentVersionPolicy:
         return parse_agent_release_version(value)
 
 
-class CodexAgentReleaseManifestClient:
-    """通过 python-tuf 读取并验证强类型发布清单 target。"""
-
-    def __init__(
-        self,
-        *,
-        catalog: TufTargetReaderPort,
-    ) -> None:
-        self._catalog = catalog
-
-    async def read(self, target_path: str) -> CodexAgentReleaseManifestEnvelope:
-        """读取并验证发布清单。"""
-
-        content = await self._catalog.read_target(target_path)
-        return CodexAgentReleaseManifestEnvelope.model_validate_json(content)
-
-
 class CodexAgentUpdateHealthCheck:
     """使用新 Agent 执行 doctor，失败时触发原子回滚。"""
 
@@ -86,10 +74,9 @@ class CodexAgentUpdateHealthCheck:
     async def __call__(self, record: ArtifactActivationRecord) -> bool:
         """执行新版本脱敏诊断。"""
 
-        return await asyncio.to_thread(self._run_sync, record)
-
-    def _run_sync(self, record: ArtifactActivationRecord) -> bool:
-        completed = self._subprocess_launcher.run(
+        if not await finish_before_cancel(lambda: self._matches_staged_executable(record)):
+            return False
+        completed = await self._subprocess_launcher.run_async(
             WindowsSubprocessRequest(
                 argv=(
                     str(record.staged_path),
@@ -100,13 +87,24 @@ class CodexAgentUpdateHealthCheck:
                     "--bootstrap",
                     str(self._bootstrap_path),
                     "doctor",
-                    "--local-only",
+                    "--update-health-gate",
                 ),
                 timeout_seconds=self._timeout_seconds,
+                extension=WindowsCommandProcessExtension(kill_tree_on_exit=True),
                 log_category=WindowsSubprocessLogCategory.WINDOWS,
             )
         )
         return completed.return_code == 0
+
+    @staticmethod
+    def _matches_staged_executable(record: ArtifactActivationRecord) -> bool:
+        path = record.staged_path
+        if path.resolve(strict=True) != path:
+            return False
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != record.identity.digest_sha256:
+                return False
+        return WindowsAgentFileVersionReader().read(path) == record.identity.version
 
 
 class CodexAgentStartupUpdater:
@@ -116,11 +114,9 @@ class CodexAgentStartupUpdater:
         self,
         *,
         runtime: CodexAgentReleaseRuntime,
-        manifest_client: CodexAgentReleaseManifestClient,
         version_policy: AgentVersionPolicy,
     ) -> None:
         self._runtime = runtime
-        self._manifest_client = manifest_client
         self._version_policy = version_policy
         self._last_target_version: str | None = None
 
@@ -133,7 +129,6 @@ class CodexAgentStartupUpdater:
     async def execute(
         self,
         *,
-        manifest_target_path: str,
         current_version: str,
         minimum_security_version: str,
         host_id: UUID,
@@ -141,13 +136,14 @@ class CodexAgentStartupUpdater:
     ) -> AgentStartupUpdateState:
         """检查并应用一个通过全部信任门的 Agent 更新。"""
 
+        catalog = self._runtime.catalog
+        minimum_security_version = catalog.store.minimum(minimum_security_version)
         current_is_blocked = self._version_policy.is_older(
             current_version,
             minimum_security_version,
         )
         try:
-            manifest = await self._manifest_client.read(manifest_target_path)
-            detail = manifest.detail
+            detail = await catalog.read()
             self._last_target_version = detail.version
             effective_minimum = self._version_policy.newest(
                 minimum_security_version,
@@ -157,16 +153,31 @@ class CodexAgentStartupUpdater:
                 current_version,
                 effective_minimum,
             )
+            if not detail.available or self._version_policy.is_older(
+                catalog.settings.launcher_version, detail.minimum_launcher_version
+            ):
+                if current_is_blocked:
+                    raise AgentSecurityVersionBlocked("当前 Agent 需要升级安装包。")
+                return AgentStartupUpdateState.NOT_ELIGIBLE
             target_is_newer = self._version_policy.is_older(current_version, detail.version)
             if not target_is_newer:
                 if current_is_blocked:
-                    raise PermissionError("当前Agent版本低于最低安全版本。")
+                    raise AgentSecurityVersionBlocked("当前Agent版本低于最低安全版本。")
                 return AgentStartupUpdateState.CURRENT
-            forced = detail.forced or current_is_blocked
+            if catalog.store.failed_first_boot(detail.runtime_exe.sha256):
+                if current_is_blocked:
+                    raise AgentSecurityVersionBlocked("候选版本连续首启失败，需要更新安装包。")
+                return AgentStartupUpdateState.ROLLED_BACK
+            forced = current_is_blocked or (
+                detail.forced
+                and self._version_policy.is_older(
+                    minimum_security_version, detail.minimum_security_version
+                )
+            )
             result = await self._runtime.coordinator.update_agent(
                 version=detail.version,
-                digest_sha256=detail.digest_sha256,
-                target_url=detail.download_url,
+                digest_sha256=detail.runtime_exe.sha256,
+                target_url=str(detail.runtime_exe.url),
                 rollout_percent=detail.rollout_percent,
                 rollout_subject_digest=host_id.hex,
                 forced=forced,
@@ -174,12 +185,14 @@ class CodexAgentStartupUpdater:
             )
         except Exception as exc:
             if current_is_blocked:
-                raise PermissionError("最低安全版本更新失败，Agent已停止连接。") from exc
+                raise AgentSecurityVersionBlocked(
+                    "最低安全版本更新失败，Agent已停止连接。"
+                ) from exc
             raise
         if result is None:
             return AgentStartupUpdateState.NOT_ELIGIBLE
-        if result.rollback_performed:
+        if result.failure_code is not None:
             if current_is_blocked:
-                raise PermissionError("最低安全版本健康检查失败，Agent已停止连接。")
+                raise AgentSecurityVersionBlocked("最低安全版本健康检查失败，Agent已停止连接。")
             return AgentStartupUpdateState.ROLLED_BACK
         return AgentStartupUpdateState.UPDATED

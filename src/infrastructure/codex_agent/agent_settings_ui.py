@@ -6,11 +6,12 @@ import asyncio
 import os
 import tkinter
 import webbrowser
-import portalocker
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Final, Literal, cast
+
+import portalocker
 
 from src.core.codex_contract.workspace_contract import (
     CodexWorkspaceExecutionPreferences,
@@ -20,14 +21,17 @@ from src.core.worktree_contract.worktree_contract import (
     GitWorktreeRemoveRequest,
     GitWorktreeSnapshot,
 )
+from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
 from src.infrastructure.codex_agent.agent_configuration import (
     AgentBootstrapSettings,
     CodexHostAgentSettings,
     CodexHostAgentSettingsLoader,
 )
 from src.infrastructure.codex_agent.agent_deployment_profile import AgentDeploymentProfile
-from src.infrastructure.codex_agent.agent_doctor import AgentDoctor
-from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
+from src.infrastructure.codex_agent.agent_doctor import (
+    LOCAL_STDERR_LOG_FILE_NAME,
+    AgentDoctor,
+)
 from src.infrastructure.codex_agent.agent_runtime_status_store import AgentRuntimeStatusStore
 from src.infrastructure.codex_agent.agent_secret_store import WindowsAgentSecretStore
 from src.infrastructure.codex_agent.agent_setup import WindowsEnrollmentUi
@@ -117,6 +121,7 @@ class WindowsAgentSettingsWindow:
             ("诊断", self._run_doctor),
             ("隔离工作树", self._manage_worktrees),
             ("连接设置", self._edit_connection),
+            ("清空本地诊断日志", self._clear_local_diagnostic_logs),
         )
         for index, (label, callback) in enumerate(actions):
             ttk.Button(frame, text=label, command=callback, width=20).grid(
@@ -146,6 +151,7 @@ class WindowsAgentSettingsWindow:
 
     def _edit_connection(self) -> None:
         from tkinter import messagebox
+
         from src.infrastructure.codex_agent.agent_connection_settings_ui import (
             edit_connection_settings,
         )
@@ -179,7 +185,10 @@ class WindowsAgentSettingsWindow:
                 store = AgentConfigStore(self._config_path, WindowsCurrentUserAclEnforcer())
                 store.write(store.serialize(current.model_copy(update={"agent": process})))
         except (OSError, ValueError) as exc:
-            messagebox.showerror("连接设置", str(exc), parent=self._root)
+            if self._root is not None:
+                messagebox.showerror("连接设置", str(exc), parent=self._root)
+            else:
+                messagebox.showerror("连接设置", str(exc))
 
     def _manage_workspaces(self) -> None:
         from tkinter import messagebox, ttk
@@ -419,13 +428,64 @@ class WindowsAgentSettingsWindow:
 
         self._run_task_action(action=diagnose, success_message="诊断完成，已有环境检查通过。")
 
+    def _clear_local_diagnostic_logs(self) -> None:
+        from tkinter import messagebox
+
+        try:
+            settings = self._load_settings()
+            state_directory = settings.agent.state_database.parent
+        except (OSError, PermissionError, ValueError):
+            state_directory = self._config_path.parent
+        stderr_log_path = state_directory / "logs" / LOCAL_STDERR_LOG_FILE_NAME
+        backup_log_path = stderr_log_path.with_name(f"{LOCAL_STDERR_LOG_FILE_NAME}.1")
+        prompt_text = (
+            f"即将清空本机受控脱敏诊断日志及滚动备份：\n{stderr_log_path}\n\n"
+            "提示：如需导出排障材料，请先核对上述本地路径并导出留存后再清空。\n"
+            "是否确认立即清空？"
+        )
+        if self._root is not None:
+            confirmed = messagebox.askyesno(
+                "清空本地诊断日志",
+                prompt_text,
+                parent=self._root,
+            )
+        else:
+            confirmed = messagebox.askyesno("清空本地诊断日志", prompt_text)
+        if not confirmed:
+            return
+
+        def purge_logs() -> None:
+            acl_enforcer = WindowsCurrentUserAclEnforcer()
+            if stderr_log_path.parent.resolve() != stderr_log_path.parent.absolute():
+                raise OSError("本机日志目录已重定向，未执行清理。")
+            for candidate in (backup_log_path, stderr_log_path):
+                if candidate.is_symlink() or (
+                    candidate.exists() and candidate.stat().st_nlink != 1
+                ):
+                    raise OSError("本机诊断日志已被替换为链接，未执行清理。")
+                if not candidate.exists():
+                    continue
+                try:
+                    candidate.unlink(missing_ok=True)
+                except PermissionError:
+                    candidate.write_text("", encoding="utf-8")
+                    acl_enforcer.enforce(candidate)
+
+        self._run_task_action(
+            action=purge_logs,
+            success_message="本机脱敏诊断日志已清空。",
+        )
+
     def _manage_worktrees(self) -> None:
         def load_worktrees() -> object:
             settings = self._load_settings()
             registry = AgentWorkspaceRegistry(
                 [workspace.to_definition() for workspace in settings.workspaces]
             )
-            adapter = GitWorktreeAdapter(registry)
+            adapter = GitWorktreeAdapter(
+                registry,
+                state_directory=settings.agent.state_database.parent,
+            )
             items = [
                 item
                 for workspace in settings.workspaces

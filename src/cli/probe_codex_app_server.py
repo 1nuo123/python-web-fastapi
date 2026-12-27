@@ -84,11 +84,8 @@ class CodexAppServerCompatibilityProbe:
         self._codex_binary = codex_binary
         self._workspace = workspace.resolve(strict=True)
         registry = AppServerManifestRegistry(manifest_path.parent.parent if manifest_path else None)
-        self._manifest = registry.recommended_manifest()
-        if manifest_path and (
-            manifest_path.name != "manifest.json" or manifest_path.parent.name != registry.release_version
-        ):
-            raise ValueError("请选择当前发布版本的 manifest.json。")
+        if manifest_path and manifest_path.name != "manifest.json":
+            raise ValueError("请选择基线 manifest.json。")
         self._run_turn = run_turn
         self._run_core = run_core
         self._active_turn_id: str | None = None
@@ -122,14 +119,12 @@ class CodexAppServerCompatibilityProbe:
         approval_passed = False
         interrupt_passed = False
         try:
-            if handle.codex_version != self._read_manifest_version():
-                raise ValueError(
-                    "Generate and supply the candidate CLI manifest before probing it."
-                )
-            if handle.profile is None:
-                raise ValueError(
-                    "CLI schema does not match an approved manifest; upstream probing is blocked."
-                )
+            evaluation = self._supervisor.evaluation
+            if (
+                "thread.start" not in evaluation.allowed_commands
+                or "thread.delete" not in evaluation.verified_capabilities
+            ):
+                raise ValueError("该探针需要创建和清理线程的能力。")
             client = handle.client
             model_result = await client.request("model/list", {}, timeout_seconds=15)
             self._require_mapping(model_result, "model/list")
@@ -267,7 +262,7 @@ class CodexAppServerCompatibilityProbe:
             thread_cleaned = True
             return CodexAppServerProbeResult(
                 codex_version=handle.codex_version,
-                schema_digest=self._manifest.detail.json_schema_bundle_sha256,
+                schema_digest=handle.schema_digest or evaluation.used_contract_digest,
                 initialize_passed=True,
                 model_list_passed=True,
                 thread_list_passed=True,
@@ -357,12 +352,6 @@ class CodexAppServerCompatibilityProbe:
 
     async def _record_warning(self, warning: AppServerProtocolWarning) -> None:
         logging.getLogger("codex_app_server_probe").warning("App Server协议告警：%s", warning)
-
-    def _read_manifest_version(self) -> str:
-        tokens = self._manifest.header.codex_version.split()
-        if not tokens:
-            raise ValueError("协议manifest缺少Codex版本。")
-        return tokens[-1]
 
     def _require_isolated_workspace_for_core_probe(self) -> None:
         """拒绝在非空工作区中执行可能触发写审批的核心探针。"""

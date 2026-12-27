@@ -11,9 +11,11 @@ from src.core.artifact_release_contract.artifact_contract import (
     ArtifactPlatform,
     ArtifactReleaseResult,
 )
+from src.core.codex_contract.agent_release_manifest_contract import (
+    AGENT_EXECUTABLE_FILE_NAME as AGENT_ARTIFACT_NAME,
+)
 from src.infrastructure.artifact_release.rollout_policy import ArtifactRolloutPolicy
 
-AGENT_ARTIFACT_NAME = "codex-remote-agent.exe"
 CODEX_ARTIFACT_NAME = "codex"
 
 

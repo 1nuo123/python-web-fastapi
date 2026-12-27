@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final, Literal
 from uuid import UUID, uuid5
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.cli.cli_logging import configure_cli_stderr_logging
 from src.infrastructure.codex_agent.agent_deployment_profile import AgentDeploymentProfile
+
+logger = logging.getLogger(__name__)
 
 WINDOWS_INSTALLER_UPGRADE_CODE: Final = UUID("8a0a4d2e-ed6e-4c7d-bf9a-5f03c80a15e6")
 WINDOWS_DEVELOPMENT_INSTALLER_UPGRADE_CODE: Final = UUID("271dc144-d9df-431b-a87c-4f4a4a2c3c7e")
@@ -106,6 +109,7 @@ class CodexAgentWindowsInstallerIdentityCli:
     def execute(self, argv: Sequence[str] | None = None) -> int:
         """解析参数并生成身份文件。"""
 
+        configure_cli_stderr_logging()
         parser = argparse.ArgumentParser(description="生成 Codex Remote Agent MSI 身份")
         parser.add_argument("--version", required=True)
         parser.add_argument("--output", required=True, type=Path)
@@ -121,7 +125,7 @@ class CodexAgentWindowsInstallerIdentityCli:
             deployment_profile=AgentDeploymentProfile(arguments.deployment_profile),
         )
         CodexAgentWindowsInstallerIdentityBuilder().build(command)
-        logger.info("Agent MSI产品身份已生成：{}", command.output)
+        logger.info("Agent MSI产品身份已生成：%s", command.output)
         return 0
 
 

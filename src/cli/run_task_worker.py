@@ -16,11 +16,10 @@ from src.infrastructure.settings.application_settings import AppEnvironment
 from src.infrastructure.settings.raw_application_settings import SettingsOverrideMapping
 
 if TYPE_CHECKING:
-    from fastapi import FastAPI
-
     from src.infrastructure.persistence.database_engine_factory_contract import (
         DatabaseEngineFactory,
     )
+    from src.infrastructure.resource_mount.core_runtime_assembler import CoreRuntimeBundle
     from src.infrastructure.shared_resource_mount import SharedResourceMount
     from src.infrastructure.task.task_registration_registry import BaseModelTaskBinding
 
@@ -32,23 +31,25 @@ TASK_WORKER_HEALTH_FILE = "TASK_WORKER_HEALTH_FILE"
 TASK_WORKER_HEALTH_MAX_AGE_SECONDS = 90
 
 
-def create_app(
+def assemble_worker_runtime(
     *,
-    environment: AppEnvironment | None = None,
+    environment: AppEnvironment | None = AppEnvironment.PRODUCTION,
     config_root: str | Path = "config",
-    settings_overrides: SettingsOverrideMapping | None = None,
+    settings_overrides: SettingsOverrideMapping | None = TASK_WORKER_SETTINGS_OVERRIDES,
     task_bindings: list[BaseModelTaskBinding] | None = None,
     database_engine_factory: DatabaseEngineFactory | None = None,
-) -> FastAPI:
-    """Lazily resolve the ASGI factory so health checks stay dependency-light."""
+) -> CoreRuntimeBundle:
+    """独立装配任务消费者所需的核心运行时资源（不构造 FastAPI 与 CodexControlRuntime）。"""
 
-    from src.api.asgi_entry import create_app as application_factory
+    from src.api.task_binding_provider import ApplicationTaskBindingProvider
+    from src.infrastructure.resource_mount.core_runtime_assembler import CoreRuntimeAssembler
 
-    return application_factory(
+    return CoreRuntimeAssembler().assemble(
         environment=environment,
         config_root=config_root,
         settings_overrides=settings_overrides,
         task_bindings=task_bindings,
+        task_binding_provider=ApplicationTaskBindingProvider(),
         database_engine_factory=database_engine_factory,
     )
 
@@ -73,11 +74,11 @@ class TaskWorkerCli:
         signal.signal(signal.SIGINT, self._request_shutdown)
         if len(sys.argv) > 1 and sys.argv[1] == "--healthcheck":
             return self._healthcheck()
-        app = create_app(
+        core_runtime = assemble_worker_runtime(
             environment=AppEnvironment.PRODUCTION,
             settings_overrides=TASK_WORKER_SETTINGS_OVERRIDES,
         )
-        resource_mount = app.state.container.resource_mount
+        resource_mount = core_runtime.resource_mount
         try:
             resource_mount.startup()
             if not self._stop_event.is_set():

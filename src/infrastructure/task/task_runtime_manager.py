@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -109,32 +110,37 @@ class TaskRuntimeManager:
             )
         if settings.runtime.task.backend == TaskBackend.LOCAL:
             local_detail = self._read_local_task_detail(settings)
-            local_dispatcher = LocalTaskDispatcher(
-                message_bus=message_bus,
-                registration_registry=registration_registry,
-                failed_task_recorder=self._failed_task_recorder,
-                task_execution_store=task_execution_store,
-                worker_enabled=settings.runtime.task.worker_enabled,
-                inline_execute_enabled=local_detail.inline_execute_enabled,
-                retry_delay_seconds=local_detail.retry_delay_seconds,
-                retry_backoff_multiplier=local_detail.retry_backoff_multiplier,
-                retry_max_delay_seconds=local_detail.retry_max_delay_seconds,
-                failure_callback=self._failure_callback,
-            )
-            outbox_publisher = TaskExecutionOutboxPublisher(
-                task_execution_store=task_execution_store,
-                local_message_bus=message_bus,
-                logger=self._logger,
-                background_enabled=True,
-            )
-            return TaskRuntimeAssembly(
-                dispatcher=local_dispatcher,
-                bootstrapper=None,
-                outbox_publisher=outbox_publisher,
-                bootstrap_snapshot=registration_registry.build_bootstrap_snapshot(
-                    settings.runtime.task.backend
-                ),
-            )
+            with ExitStack() as cleanup:
+                local_dispatcher = LocalTaskDispatcher(
+                    message_bus=message_bus,
+                    registration_registry=registration_registry,
+                    failed_task_recorder=self._failed_task_recorder,
+                    task_execution_store=task_execution_store,
+                    worker_enabled=settings.runtime.task.worker_enabled,
+                    inline_execute_enabled=local_detail.inline_execute_enabled,
+                    retry_delay_seconds=local_detail.retry_delay_seconds,
+                    retry_backoff_multiplier=local_detail.retry_backoff_multiplier,
+                    retry_max_delay_seconds=local_detail.retry_max_delay_seconds,
+                    failure_callback=self._failure_callback,
+                )
+                cleanup.callback(local_dispatcher.shutdown)
+                outbox_publisher = TaskExecutionOutboxPublisher(
+                    task_execution_store=task_execution_store,
+                    local_message_bus=message_bus,
+                    logger=self._logger,
+                    background_enabled=True,
+                )
+                cleanup.callback(outbox_publisher.shutdown)
+                assembly = TaskRuntimeAssembly(
+                    dispatcher=local_dispatcher,
+                    bootstrapper=None,
+                    outbox_publisher=outbox_publisher,
+                    bootstrap_snapshot=registration_registry.build_bootstrap_snapshot(
+                        settings.runtime.task.backend
+                    ),
+                )
+                cleanup.pop_all()
+                return assembly
         from src.infrastructure.task.funboost_task_bootstrapper import (
             FunboostTaskBootstrapper,
         )
@@ -154,41 +160,47 @@ class TaskRuntimeManager:
             entry_project_name=settings.runtime.logging.entry_project_name,
             failure_callback=self._failure_callback,
         )
-        bootstrapper.configure_broker_connection()
-        if settings.runtime.task.worker_enabled:
-            self.sync_bindings_to_bootstrapper(
-                bootstrapper=bootstrapper,
+        with ExitStack() as cleanup:
+            cleanup.callback(bootstrapper.shutdown)
+            bootstrapper.configure_broker_connection()
+            if settings.runtime.task.worker_enabled:
+                self.sync_bindings_to_bootstrapper(
+                    bootstrapper=bootstrapper,
+                    registration_registry=registration_registry,
+                )
+                bootstrapper.start_consumers()
+            else:
+                self.sync_publishers_to_bootstrapper(
+                    bootstrapper=bootstrapper,
+                    registration_registry=registration_registry,
+                )
+            funboost_dispatcher = FunboostTaskDispatcher(
                 registration_registry=registration_registry,
-            )
-            bootstrapper.start_consumers()
-        else:
-            self.sync_publishers_to_bootstrapper(
                 bootstrapper=bootstrapper,
-                registration_registry=registration_registry,
+                failed_task_recorder=self._failed_task_recorder,
+                task_execution_store=task_execution_store,
+                worker_enabled=settings.runtime.task.worker_enabled,
+                failure_callback=self._failure_callback,
             )
-        funboost_dispatcher = FunboostTaskDispatcher(
-            registration_registry=registration_registry,
-            bootstrapper=bootstrapper,
-            failed_task_recorder=self._failed_task_recorder,
-            task_execution_store=task_execution_store,
-            worker_enabled=settings.runtime.task.worker_enabled,
-            failure_callback=self._failure_callback,
-        )
-        outbox_publisher = TaskExecutionOutboxPublisher(
-            task_execution_store=task_execution_store,
-            local_message_bus=message_bus,
-            logger=self._logger,
-            funboost_bootstrapper=bootstrapper,
-            background_enabled=True,
-        )
-        return TaskRuntimeAssembly(
-            dispatcher=funboost_dispatcher,
-            bootstrapper=bootstrapper,
-            outbox_publisher=outbox_publisher,
-            bootstrap_snapshot=registration_registry.build_bootstrap_snapshot(
-                settings.runtime.task.backend
-            ),
-        )
+            outbox_publisher = TaskExecutionOutboxPublisher(
+                task_execution_store=task_execution_store,
+                local_message_bus=message_bus,
+                logger=self._logger,
+                funboost_bootstrapper=bootstrapper,
+                background_enabled=True,
+            )
+            cleanup.callback(outbox_publisher.shutdown)
+            assembly = TaskRuntimeAssembly(
+                dispatcher=funboost_dispatcher,
+                bootstrapper=bootstrapper,
+                outbox_publisher=outbox_publisher,
+                bootstrap_snapshot=registration_registry.build_bootstrap_snapshot(
+                    settings.runtime.task.backend
+                ),
+            )
+
+            cleanup.pop_all()
+            return assembly
 
     def sync_bindings_to_bootstrapper(
         self,

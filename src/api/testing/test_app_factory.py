@@ -25,7 +25,6 @@ from src.infrastructure.settings.application_settings import (
 )
 from src.infrastructure.settings.raw_application_settings import SettingsOverrideMapping
 from src.infrastructure.settings.settings_mapping_merger import (
-    SettingsMappingInput,
     SettingsMappingMerger,
 )
 from src.infrastructure.task.task_registration_registry import BaseModelTaskBinding
@@ -173,7 +172,7 @@ class TestAppFactory:
         return cast(
             SettingsOverrideMapping,
             SettingsMappingMerger().merge(
-                cast(SettingsMappingInput, DEMO_TASK_MODULE_OVERRIDES),
-                cast(SettingsMappingInput, overrides),
+                DEMO_TASK_MODULE_OVERRIDES,
+                overrides,
             ),
         )

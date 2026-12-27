@@ -5,9 +5,8 @@ Web 集合目录 API 接口层模块。
 from __future__ import annotations
 
 import importlib
-from typing import Annotated, ClassVar, Final, Literal
-
-from pydantic import BaseModel, ConfigDict, Field
+from collections.abc import Sequence
+from typing import ClassVar
 
 from src.api.web_module_manifest import (
     WebModuleManifestEnvelope,
@@ -15,9 +14,6 @@ from src.api.web_module_manifest import (
 )
 from src.core.http_contract.web_bundle_contract import WebBundle
 
-WEB_BUNDLE_PROVIDER_SCHEMA_VERSION: Final = "1.0"
-WEB_BUNDLE_PROVIDER_HEADER_KIND: Final = "web_bundle_provider_header"
-WEB_BUNDLE_PROVIDER_DETAIL_KIND: Final = "web_bundle_provider_detail"
 PROVIDER_IMPORT_PATH_SEPARATOR = "."
 PROVIDER_IMPORT_PATH_INVALID_MESSAGE = "Web 模块 provider 导入路径无效。"
 PROVIDER_IMPORT_FAILED_MESSAGE = "Web 模块 provider 导入失败。"
@@ -34,48 +30,6 @@ UNKNOWN_ENABLED_MODULE_MESSAGE_TEMPLATE = (
 )
 
 
-class WebBundleProviderHeader(BaseModel):
-    """
-    Web 模块提供者公共头。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    header_kind: Literal["web_bundle_provider_header"] = WEB_BUNDLE_PROVIDER_HEADER_KIND
-    schema_version: Literal["1.0"] = WEB_BUNDLE_PROVIDER_SCHEMA_VERSION
-    module_name: str
-
-
-class WebBundleProviderDetail(BaseModel):
-    """
-    Web 模块提供者扩展信息。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal["web_bundle_provider_detail"] = WEB_BUNDLE_PROVIDER_DETAIL_KIND
-    schema_version: Literal["1.0"] = WEB_BUNDLE_PROVIDER_SCHEMA_VERSION
-    provider_name: str
-
-
-WebBundleProviderDetailUnion = Annotated[
-    WebBundleProviderDetail,
-    Field(discriminator="kind"),
-]
-
-
-class WebBundleProviderEnvelope(BaseModel):
-    """
-    Web 模块提供者信封。
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
-
-    header: WebBundleProviderHeader
-    detail: WebBundleProviderDetailUnion
-    bundle: WebBundle
-
-
 class WebBundleProvider:
     """
     Web 模块提供者协议化实现。
@@ -83,9 +37,9 @@ class WebBundleProvider:
 
     module_name: ClassVar[str]
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供 Web 模块信封。
+        提供 Web 模块集合。
         """
 
         raise NotImplementedError
@@ -93,7 +47,7 @@ class WebBundleProvider:
 
 class WebBundleCatalog:
     """
-    Web 集合目录，负责汇总并装配可用模块提供者。
+    Web 集合目录，负责汇总并按需装配可用模块提供者。
     """
 
     def __init__(
@@ -113,28 +67,42 @@ class WebBundleCatalog:
             self._manifest_entries = list(manifest_entries)
         self._validate_manifest_entries()
 
-    def list_provider_envelopes(self) -> list[WebBundleProviderEnvelope]:
+    def build_enabled(
+        self,
+        enabled_modules: Sequence[str] | None = None,
+    ) -> list[WebBundle]:
         """
-        列出全部提供者信封。
+        按启用模块与 manifest 交集按需导入并构建 Web 模块集合。
         """
 
-        envelopes: list[WebBundleProviderEnvelope] = []
+        if enabled_modules is None:
+            target_module_set = set(self.list_enabled_module_names())
+        else:
+            normalized_enabled = list(enabled_modules)
+            self.validate_enabled_modules(normalized_enabled)
+            target_module_set = set(normalized_enabled)
+
+        bundles: list[WebBundle] = []
         for entry in self._manifest_entries:
-            if not entry.header.enabled:
+            if not entry.header.enabled or entry.header.module_name not in target_module_set:
                 continue
             provider_type = self._load_provider_type(entry)
             provider = provider_type()
-            envelope = provider.provide()
-            self._validate_provider_envelope(entry=entry, envelope=envelope)
-            envelopes.append(envelope)
-        return envelopes
+            bundle = provider.provide()
+            self._validate_provider_bundle(
+                entry=entry,
+                provider=provider,
+                bundle=bundle,
+            )
+            bundles.append(bundle)
+        return bundles
 
     def build(self) -> list[WebBundle]:
         """
-        构建全部 Web 模块集合。
+        构建全部已启用 manifest 的 Web 模块集合（供全清单契约自检使用）。
         """
 
-        return [envelope.bundle for envelope in self.list_provider_envelopes()]
+        return self.build_enabled(None)
 
     def list_module_names(self) -> list[str]:
         """
@@ -214,11 +182,12 @@ class WebBundleCatalog:
             raise ValueError(PROVIDER_TYPE_INVALID_MESSAGE)
         return provider_type
 
-    def _validate_provider_envelope(
+    def _validate_provider_bundle(
         self,
         *,
         entry: WebModuleManifestEnvelope,
-        envelope: WebBundleProviderEnvelope,
+        provider: WebBundleProvider,
+        bundle: WebBundle,
     ) -> None:
         """
         校验 provider 输出与 manifest 一致。
@@ -226,10 +195,11 @@ class WebBundleCatalog:
 
         if not entry.header.enabled:
             raise ValueError(DISABLED_PROVIDER_NOT_INCLUDED_MESSAGE)
+        provider_module_name = getattr(provider, "module_name", None)
         if (
-            envelope.header.module_name != entry.header.module_name
-            or str(envelope.bundle.module_name) != entry.header.module_name
+            provider_module_name != entry.header.module_name
+            or str(bundle.module_name) != entry.header.module_name
         ):
             raise ValueError(PROVIDER_MODULE_MISMATCH_MESSAGE)
-        if list(envelope.bundle.router.tags) != entry.detail.route_tags:
+        if list(bundle.router.tags) != entry.detail.route_tags:
             raise ValueError(PROVIDER_ROUTE_TAGS_MISMATCH_MESSAGE)

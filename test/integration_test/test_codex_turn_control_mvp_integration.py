@@ -11,25 +11,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.api.testing.test_app_factory import TestAppFactory
-from src.core.codex_contract.agent_protocol_contract import (
-    CodexAgentCommandAck,
-    CodexAgentCommandResult,
-    CodexAgentHello,
-)
 from src.core.codex_contract.agent_protocol_v2_contract import (
+    AgentCommandAckV2Detail,
+    AgentCommandResultV2Detail,
+    AgentCommandV2Detail,
     AgentThreadChangedEventDetail,
+    AgentThreadMetadataChangedEventDetail,
+    AgentThreadReadCommandDetail,
+    AgentThreadReadCommandResult,
     AgentTurnChangedEventDetail,
     AgentTurnInterruptCommandDetail,
     AgentTurnSteerCommandDetail,
 )
 from src.core.codex_contract.app_server_product_contract import (
     AppServerThreadProductSnapshot,
+    AppServerThreadReadProductResult,
 )
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerNotificationName,
 )
 from src.core.codex_contract.thread_contract import CodexThreadTitleSource
 from src.domain.codex.host_status import CodexThreadStatus
+from src.infrastructure.codex_agent.app_server_protocol_adapter import AppServerProtocolAdapter
 from src.infrastructure.persistence.orm_model.codex_control_operation_orm_model import (
     CodexControlOperationOrmModel,
 )
@@ -41,8 +44,6 @@ from src.infrastructure.persistence.orm_model.codex_workspace_orm_model import (
     CodexWorkspaceOrmModel,
 )
 from test.fixtures.codex_device_authorization_test_support import (
-    FROZEN_APP_SERVER_SCHEMA_DIGEST,
-    FROZEN_CODEX_VERSION,
     CodexDeviceAuthorizationTestSupport,
 )
 
@@ -120,6 +121,7 @@ def test_active_turn_event_order_should_preserve_turn_and_allow_commands() -> No
             host_id=host_id,
             owner_subject_id="user-admin",
         )
+        CodexDeviceAuthorizationTestSupport.activate_host(client, device, access_token)
         agent_ticket = CodexDeviceAuthorizationTestSupport.issue_connection_ticket(
             client,
             device,
@@ -132,7 +134,7 @@ def test_active_turn_event_order_should_preserve_turn_and_allow_commands() -> No
                 agent_websocket,
                 device,
             )
-            app_server_instance_id = uuid4()
+            CodexDeviceAuthorizationTestSupport.send_v2_snapshot(agent_websocket, connection)
             CodexDeviceAuthorizationTestSupport.send_v2_event(
                 agent_websocket,
                 connection,
@@ -143,7 +145,6 @@ def test_active_turn_event_order_should_preserve_turn_and_allow_commands() -> No
                     status=APP_SERVER_ACTIVE_TURN_STATUS,
                 ),
                 sequence=1,
-                app_server_instance_id=app_server_instance_id,
             )
             CodexDeviceAuthorizationTestSupport.send_v2_event(
                 agent_websocket,
@@ -157,7 +158,6 @@ def test_active_turn_event_order_should_preserve_turn_and_allow_commands() -> No
                     ),
                 ),
                 sequence=2,
-                app_server_instance_id=app_server_instance_id,
             )
             steer_operation_id = str(uuid4())
             with ThreadPoolExecutor(max_workers=1) as executor:
@@ -291,6 +291,7 @@ def test_thread_read_should_restore_authoritative_turn_and_final_item_without_pa
             host_id=host_id,
             owner_subject_id="user-admin",
         )
+        CodexDeviceAuthorizationTestSupport.activate_host(client, device, access_token)
         agent_ticket = CodexDeviceAuthorizationTestSupport.issue_connection_ticket(
             client,
             device,
@@ -298,71 +299,88 @@ def test_thread_read_should_restore_authoritative_turn_and_final_item_without_pa
         with client.websocket_connect(
             f"/internal/codex-agents/connect?ticket={agent_ticket.ticket}",
         ) as agent_websocket:
-            hello = CodexAgentHello(
-                host_id=host_id,
-                agent_version="1.0.0",
-                codex_version=FROZEN_CODEX_VERSION,
-                agent_protocol_version="1.0",
-                app_server_schema_digest=FROZEN_APP_SERVER_SCHEMA_DIGEST,
-                capabilities={"thread": ["read"]},
+            connection = CodexDeviceAuthorizationTestSupport.connect_v2(agent_websocket, device)
+            CodexDeviceAuthorizationTestSupport.send_v2_snapshot(agent_websocket, connection)
+            # 快照与事件按序处理，收到事件 ACK 后再发起第一次读取。
+            CodexDeviceAuthorizationTestSupport.send_v2_event(
+                agent_websocket,
+                connection,
+                AgentThreadMetadataChangedEventDetail(
+                    method=AppServerNotificationName.THREAD_NAME_UPDATED,
+                    thread_id=thread_id,
+                    display_name="Snapshot",
+                ),
+                sequence=1,
             )
-            agent_websocket.send_text(CodexDeviceAuthorizationTestSupport.frame_v1("hello", hello))
-            agent_websocket.receive_text()
+
+            def complete_read(
+                command: AgentCommandV2Detail, snapshot: AppServerThreadReadProductResult
+            ) -> None:
+                CodexDeviceAuthorizationTestSupport.acknowledge_v2_command(
+                    agent_websocket,
+                    connection,
+                    command,
+                )
+                agent_websocket.send_text(
+                    CodexDeviceAuthorizationTestSupport.frame_v2(
+                        device=device,
+                        detail=AgentCommandResultV2Detail(
+                            command_id=command.header.command_id,
+                            operation_id=command.header.operation_id,
+                            outcome="completed",
+                            result=AgentThreadReadCommandResult(snapshot=snapshot),
+                        ),
+                    )
+                )
+
+            full_snapshot = AppServerProtocolAdapter().adapt_thread_read_result(
+                {
+                    "thread": {
+                        "id": thread_id,
+                        "name": "Snapshot",
+                        "preview": "Snapshot",
+                        "modelProvider": "openai",
+                        "status": {"type": "notLoaded"},
+                        "createdAt": 1_700_000_000,
+                        "updatedAt": 1_700_000_001,
+                        "cwd": "C:\\private\\workspace",
+                        "turns": [
+                            {
+                                "id": "019-snapshot-turn",
+                                "status": "completed",
+                                "startedAt": 1_700_000_000,
+                                "completedAt": 1_700_000_001,
+                                "error": None,
+                                "items": [
+                                    {
+                                        "type": "agentMessage",
+                                        "id": "019-snapshot-item",
+                                        "text": "final answer",
+                                    }
+                                ],
+                            },
+                            {
+                                "id": "019-interrupted-turn",
+                                "status": "interrupted",
+                                "startedAt": 1_700_000_002,
+                                "completedAt": 1_700_000_003,
+                                "error": None,
+                                "items": [],
+                            },
+                        ],
+                    }
+                }
+            )
+            metadata = full_snapshot.model_copy(update={"turns": ()})
+
             with ThreadPoolExecutor(max_workers=1) as executor:
                 response_future = executor.submit(
                     client.get,
                     f"/codex/hosts/{host_id}/threads/{thread_id}?include_history=true",
                     headers={"Authorization": f"Bearer {access_token}"},
                 )
-                command = CodexDeviceAuthorizationTestSupport.receive_v1_command(agent_websocket)
-                CodexDeviceAuthorizationTestSupport.acknowledge_v1_command(
-                    agent_websocket,
-                    command,
-                )
-                result = CodexAgentCommandResult(
-                    command_id=command.command_id,
-                    operation_id=command.operation_id,
-                    outcome="completed",
-                    result={
-                        "thread": {
-                            "id": thread_id,
-                            "name": "Snapshot",
-                            "preview": "Snapshot",
-                            "modelProvider": "openai",
-                            "status": {"type": "notLoaded"},
-                            "createdAt": 1_700_000_000,
-                            "updatedAt": 1_700_000_001,
-                            "cwd": "C:\\private\\workspace",
-                            "turns": [
-                                {
-                                    "id": "019-snapshot-turn",
-                                    "status": "completed",
-                                    "startedAt": 1_700_000_000,
-                                    "completedAt": 1_700_000_001,
-                                    "error": None,
-                                    "items": [
-                                        {
-                                            "type": "agentMessage",
-                                            "id": "019-snapshot-item",
-                                            "text": "final answer",
-                                        }
-                                    ],
-                                },
-                                {
-                                    "id": "019-interrupted-turn",
-                                    "status": "interrupted",
-                                    "startedAt": 1_700_000_002,
-                                    "completedAt": 1_700_000_003,
-                                    "error": None,
-                                    "items": [],
-                                },
-                            ],
-                        }
-                    },
-                )
-                agent_websocket.send_text(
-                    CodexDeviceAuthorizationTestSupport.frame_v1("command.result", result)
-                )
+                command = CodexDeviceAuthorizationTestSupport.receive_v2_command(agent_websocket)
+                complete_read(command, full_snapshot)
                 response = response_future.result(timeout=5)
 
             with ThreadPoolExecutor(max_workers=1) as executor:
@@ -371,34 +389,12 @@ def test_thread_read_should_restore_authoritative_turn_and_final_item_without_pa
                     f"/codex/hosts/{host_id}/threads/{thread_id}?include_history=true",
                     headers={"Authorization": f"Bearer {access_token}"},
                 )
-                omitted_command = CodexDeviceAuthorizationTestSupport.receive_v1_command(
+                omitted_command = CodexDeviceAuthorizationTestSupport.receive_v2_command(
                     agent_websocket
                 )
-                CodexDeviceAuthorizationTestSupport.acknowledge_v1_command(
-                    agent_websocket,
+                complete_read(
                     omitted_command,
-                )
-                agent_websocket.send_text(
-                    CodexDeviceAuthorizationTestSupport.frame_v1(
-                        "command.result",
-                        CodexAgentCommandResult(
-                            command_id=omitted_command.command_id,
-                            operation_id=omitted_command.operation_id,
-                            outcome="completed",
-                            result={
-                                "thread": {
-                                    "id": thread_id,
-                                    "name": "Snapshot",
-                                    "modelProvider": "openai",
-                                    "status": {"type": "notLoaded"},
-                                    "createdAt": 1_700_000_000,
-                                    "updatedAt": 1_700_000_001,
-                                    "turns": [],
-                                },
-                                "historyStatus": "omitted_too_large",
-                            },
-                        ),
-                    )
+                    metadata.model_copy(update={"history_status": "omitted_too_large"}),
                 )
                 omitted_response = omitted_response_future.result(timeout=5)
 
@@ -408,29 +404,30 @@ def test_thread_read_should_restore_authoritative_turn_and_final_item_without_pa
                     f"/codex/hosts/{host_id}/threads/{thread_id}?include_history=true",
                     headers={"Authorization": f"Bearer {access_token}"},
                 )
-                overflow_command = CodexDeviceAuthorizationTestSupport.receive_v1_command(
+                overflow_command = CodexDeviceAuthorizationTestSupport.receive_v2_command(
                     agent_websocket
                 )
                 agent_websocket.send_text(
-                    CodexDeviceAuthorizationTestSupport.frame_v1(
-                        "command.ack",
-                        CodexAgentCommandAck(
-                            command_id=overflow_command.command_id,
-                            operation_id=overflow_command.operation_id,
+                    CodexDeviceAuthorizationTestSupport.frame_v2(
+                        device=device,
+                        detail=AgentCommandAckV2Detail(
+                            command_id=overflow_command.header.command_id,
+                            operation_id=overflow_command.header.operation_id,
                             state="failed",
                             replayed=False,
+                            recovery_required=False,
                         ),
                     )
                 )
                 agent_websocket.send_text(
-                    CodexDeviceAuthorizationTestSupport.frame_v1(
-                        "command.result",
-                        CodexAgentCommandResult(
-                            command_id=overflow_command.command_id,
-                            operation_id=overflow_command.operation_id,
+                    CodexDeviceAuthorizationTestSupport.frame_v2(
+                        device=device,
+                        detail=AgentCommandResultV2Detail(
+                            command_id=overflow_command.header.command_id,
+                            operation_id=overflow_command.header.operation_id,
                             outcome="failed",
                             error_code="response_too_large",
-                            error_message="App Server响应超过4 MiB，历史正文已省略。",
+                            error_summary="App Server响应超过4 MiB，历史正文已省略。",
                         ),
                     )
                 )
@@ -442,35 +439,12 @@ def test_thread_read_should_restore_authoritative_turn_and_final_item_without_pa
                     f"/codex/hosts/{host_id}/threads/{thread_id}",
                     headers={"Authorization": f"Bearer {access_token}"},
                 )
-                metadata_command = CodexDeviceAuthorizationTestSupport.receive_v1_command(
+                metadata_command = CodexDeviceAuthorizationTestSupport.receive_v2_command(
                     agent_websocket
                 )
-                assert metadata_command.params["includeTurns"] is False
-                CodexDeviceAuthorizationTestSupport.acknowledge_v1_command(
-                    agent_websocket,
-                    metadata_command,
-                )
-                agent_websocket.send_text(
-                    CodexDeviceAuthorizationTestSupport.frame_v1(
-                        "command.result",
-                        CodexAgentCommandResult(
-                            command_id=metadata_command.command_id,
-                            operation_id=metadata_command.operation_id,
-                            outcome="completed",
-                            result={
-                                "thread": {
-                                    "id": thread_id,
-                                    "name": "Snapshot",
-                                    "modelProvider": "openai",
-                                    "status": {"type": "notLoaded"},
-                                    "createdAt": 1_700_000_000,
-                                    "updatedAt": 1_700_000_001,
-                                    "turns": [],
-                                }
-                            },
-                        ),
-                    )
-                )
+                assert isinstance(metadata_command.detail, AgentThreadReadCommandDetail)
+                assert metadata_command.detail.include_turns is False
+                complete_read(metadata_command, metadata)
                 metadata_response = metadata_response_future.result(timeout=5)
 
             CodexDeviceAuthorizationTestSupport.close_websocket(agent_websocket)

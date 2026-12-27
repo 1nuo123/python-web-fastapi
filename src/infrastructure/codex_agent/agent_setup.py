@@ -15,8 +15,6 @@ from uuid import UUID, uuid4
 
 import httpx
 
-from src.infrastructure.codex_agent.agent_network_policy import AgentNetworkSettings
-
 from src.application.ports.agent_device_key_store_port import AgentDeviceKeyStorePort
 from src.core.codex_contract.connection_session_contract import CodexConnectionProtocolVersion
 from src.core.codex_contract.device_authorization_contract import (
@@ -26,38 +24,39 @@ from src.core.codex_contract.device_authorization_contract import (
     DeviceAuthorizationIssuedDetail,
     DeviceAuthorizationPollRequest,
     DeviceAuthorizationPollRequestEnvelope,
+    DeviceAuthorizationRecoveryRequest,
+    DeviceAuthorizationRecoveryResult,
     DeviceAuthorizationRequestHeader,
     DeviceAuthorizationState,
     DeviceAuthorizationStatusDetail,
     DeviceEnrollmentCanonicalMessage,
-    DeviceAuthorizationRecoveryRequest,
-    DeviceAuthorizationRecoveryResult,
 )
 from src.core.codex_contract.device_key_contract import (
+    DeviceChallengeCanonicalMessage,
     DeviceChallengeIssue,
     DeviceChallengeProof,
-    DeviceChallengeCanonicalMessage,
 )
-from src.infrastructure.codex_agent.agent_enrollment_attempt_store import (
-    AgentEnrollmentAttempt,
-    AgentEnrollmentAttemptStore,
-)
-from src.infrastructure.codex_agent.agent_connection_policy import AgentControlConnectionPolicy
 from src.core.codex_contract.enrollment_intent_contract import (
     CodexEnrollmentIntentConsumeDetail,
     CodexEnrollmentIntentConsumeRequestEnvelope,
     CodexEnrollmentIntentRequestHeader,
 )
+from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
 from src.infrastructure.codex_agent.agent_configuration import (
     AgentProcessSettings,
     AgentProtocolSettings,
     AgentWorkspaceSettings,
     CodexHostAgentSettings,
 )
-from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
+from src.infrastructure.codex_agent.agent_connection_policy import AgentControlConnectionPolicy
 from src.infrastructure.codex_agent.agent_deployment_profile import (
     AgentDeploymentProfile,
 )
+from src.infrastructure.codex_agent.agent_enrollment_attempt_store import (
+    AgentEnrollmentAttempt,
+    AgentEnrollmentAttemptStore,
+)
+from src.infrastructure.codex_agent.agent_network_policy import AgentNetworkSettings
 from src.infrastructure.codex_agent.windows_dpapi_device_key_store import (
     WindowsCurrentUserAclEnforcer,
 )
@@ -178,9 +177,9 @@ class CodexAgentSetupUsecase:
         verification_url: str | None = None,
         display_name: str,
         platform: str,
-        expected_codex_version: str,
+        minimum_codex_version: str = "0.177.3",
         agent_version: str,
-        schema_digest: str,
+        blocked_codex_versions: tuple[str, ...] = (),
         codex_binary: str = "codex",
         workspace: AgentWorkspaceSettings | None,
         deployment_profile: AgentDeploymentProfile = AgentDeploymentProfile.PRODUCTION,
@@ -237,7 +236,7 @@ class CodexAgentSetupUsecase:
             attempt_store.write(attempt)
         self._authorization_request = attempt.request
         enrollment_intent_token = attempt.intent_token
-        status = None
+        status: DeviceAuthorizationRecoveryResult | DeviceAuthorizationStatusDetail | None = None
         if resuming:
             try:
                 status = await self._recover_authorization(api_url, key_id, key_id)
@@ -266,7 +265,6 @@ class CodexAgentSetupUsecase:
                 )
                 attempt = attempt.model_copy(update={"issued": issued})
                 attempt_store.write(attempt)
-                fingerprint = hashlib.sha256(public_key).hexdigest()
                 issued_detail = issued.detail
                 if not isinstance(issued_detail, DeviceAuthorizationIssuedDetail):
                     raise ValueError("设备授权创建未返回issued扩展。")
@@ -300,6 +298,8 @@ class CodexAgentSetupUsecase:
                 }:
                     raise
                 status = await self._recover_authorization(api_url, key_id, key_id)
+        if status is None or status.host_id is None:
+            raise PermissionError("无法确认设备授权结果。")
         settings = CodexHostAgentSettings(
             agent=AgentProcessSettings(
                 host_id=status.host_id,
@@ -320,8 +320,8 @@ class CodexAgentSetupUsecase:
             protocol=AgentProtocolSettings(
                 agent_schema_version=CodexConnectionProtocolVersion.V2,
                 agent_version=agent_version,
-                expected_codex_version=expected_codex_version,
-                app_server_schema_digest=schema_digest,
+                minimum_codex_version=minimum_codex_version,
+                blocked_codex_versions=blocked_codex_versions,
             ),
             workspaces=[resolved_workspace],
         )

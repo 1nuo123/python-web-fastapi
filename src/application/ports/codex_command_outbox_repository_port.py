@@ -14,9 +14,17 @@ class CodexCommandOutboxRepositoryPort(Protocol):
 
     def add(self, snapshot: CodexCommandOutboxSnapshot) -> None: ...
 
-    def save(self, snapshot: CodexCommandOutboxSnapshot) -> None: ...
+    def save(
+        self,
+        snapshot: CodexCommandOutboxSnapshot,
+        *,
+        expected_version: int,
+        expected_claimer: str | None = None,
+    ) -> bool: ...
 
-    def get_by_command_id(self, command_id: UUID) -> CodexCommandOutboxSnapshot | None: ...
+    def get_by_command_id(
+        self, command_id: UUID, *, for_update: bool = False
+    ) -> CodexCommandOutboxSnapshot | None: ...
 
     def claim_ready(
         self,
@@ -33,6 +41,7 @@ class CodexCommandOutboxRepositoryPort(Protocol):
         command_id: UUID,
         claimed_by: str,
         current_time: datetime,
+        route_epoch: int | None = None,
     ) -> CodexCommandOutboxSnapshot | None: ...
 
     def delete_completed_before(self, completed_before: datetime) -> int: ...

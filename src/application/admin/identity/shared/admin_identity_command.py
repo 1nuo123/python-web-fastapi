@@ -6,6 +6,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from http import HTTPStatus
+
+
+@dataclass(frozen=True, slots=True)
+class AdminAuditContext:
+    """
+    管理员身份写操作同事务持久审计上下文（进入线程池前采集的不可变快照）。
+    """
+
+    actor_subject_id: str
+    operation_name: str
+    target_kind: str
+    request_id: str
+    trace_id: str | None
+    request_path: str
+    request_method: str
+    status_code: int = int(HTTPStatus.OK)
 
 
 class InitialAdminCreateReason(StrEnum):

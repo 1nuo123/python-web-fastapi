@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import httpx
-from src.infrastructure.codex_agent.agent_network_policy import AgentNetworkPolicy
 
 from src.application.artifact_release_orchestrator import ArtifactReleaseOrchestrator
 from src.core.artifact_release_contract.runtime_contract import ArtifactReleaseRuntimeSettings
@@ -12,15 +10,18 @@ from src.core.http_contract.outbound_http_client_contract import AsyncHttpClient
 from src.infrastructure.artifact_release.composite_verifier import CompositeArtifactVerifier
 from src.infrastructure.artifact_release.digest_verifier import Sha256ArtifactVerifier
 from src.infrastructure.artifact_release.rollout_policy import ArtifactRolloutPolicy
-from src.infrastructure.artifact_release.safe_downloader import SafeArtifactDownloader
+from src.infrastructure.artifact_release.safe_downloader import SafeDownloader
 from src.infrastructure.artifact_release.signed_activation import (
     AtomicArtifactActivationAdapter,
 )
+from src.infrastructure.artifact_release.signed_release_catalog_adapter import (
+    SignedReleaseCatalogAdapter,
+)
 from src.infrastructure.artifact_release.staging_store import LocalArtifactStagingStore
-from src.infrastructure.artifact_release.tuf_catalog_adapter import TufArtifactCatalogAdapter
 from src.infrastructure.artifact_release.windows_authenticode_verifier import (
     WindowsAuthenticodeArtifactVerifier,
 )
+from src.infrastructure.codex_agent.agent_network_policy import AgentNetworkPolicy
 from src.infrastructure.codex_agent.codex_agent_update_coordinator import (
     CodexAgentUpdateCoordinator,
 )
@@ -35,7 +36,7 @@ class CodexAgentReleaseRuntime:
     """共享 HTTP client 与通用发布编排的生命周期所有者。"""
 
     http_resource: SharedAsyncHttpClient
-    catalog: TufArtifactCatalogAdapter
+    catalog: SignedReleaseCatalogAdapter
     coordinator: CodexAgentUpdateCoordinator
 
     @classmethod
@@ -49,30 +50,22 @@ class CodexAgentReleaseRuntime:
                 max_keepalive_connections=ARTIFACT_HTTP_MAX_KEEPALIVE_CONNECTIONS,
             ),
             tls_context=network.tls_context if network else None,
-            proxy=network.http_proxy_for(settings.repository_url) if network else None,
+            proxy=network.http_proxy_for(settings.catalog_url) if network else None,
             trust_env=False,
         )
-        catalog = TufArtifactCatalogAdapter(
-            settings=settings,
-            client=httpx.Client(
-                verify=network.tls_context if network else True,
-                proxy=network.http_proxy_for(settings.repository_url) if network else None,
-                trust_env=False,
-                follow_redirects=False,
-                timeout=settings.request_timeout_seconds,
-            ),
-        )
+        downloader = SafeDownloader(client=http_resource.get_client(), settings=settings)
+        catalog = SignedReleaseCatalogAdapter(settings, downloader)
         orchestrator = ArtifactReleaseOrchestrator(
             catalog=catalog,
-            downloader=SafeArtifactDownloader(
-                client=http_resource.get_client(),
-                settings=settings,
-            ),
+            downloader=downloader,
             verifier=CompositeArtifactVerifier(
                 Sha256ArtifactVerifier(),
+                settings,
                 WindowsAuthenticodeArtifactVerifier(
                     allowed_signer_sha256=settings.authenticode_signer_sha256_allowlist
-                ),
+                )
+                if settings.authenticode_signer_sha256_allowlist
+                else None,
             ),
             staging=LocalArtifactStagingStore(staging_root=settings.staging_root),
             activation=AtomicArtifactActivationAdapter(root=settings.staging_root),
@@ -89,5 +82,4 @@ class CodexAgentReleaseRuntime:
     async def close(self) -> None:
         """关闭唯一共享 HTTP 资源。"""
 
-        self.catalog.close()
         await self.http_resource.close()

@@ -238,6 +238,10 @@ class AppServerSchemaManifestEnvelope(BaseModel):
 class AppServerDefaultCatalog:
     """生成器与运行时共同使用的已审核方法/capability 目录。"""
 
+    def build_notification_catalog(self) -> tuple[AppServerNotificationName, ...]:
+        """与实时映射器共享消费的通知目录。"""
+        return tuple(AppServerNotificationName)
+
     def build_capabilities(self) -> tuple[AppServerCapabilityDetail, ...]:
         """返回每项均为 v1 的当前 capability 集合。"""
 

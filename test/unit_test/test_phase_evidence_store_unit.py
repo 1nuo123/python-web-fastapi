@@ -7,28 +7,28 @@ from pathlib import Path
 
 import pytest
 
-from src.core.phase_evidence_contract import (
+from scripts.evidence import documentation_catalog_builder
+from scripts.evidence.documentation_catalog_builder import (
+    DocumentationCatalogBuilder,
+)
+from scripts.evidence.phase_evidence_contract import (
     DocumentationRecord,
     RegressionRecord,
     RegressionStatus,
     StaticRunDetail,
     TruthValidationStatus,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestRunHeader as EvidenceRunHeader,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestRunRecord as EvidenceRunRecord,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestRunStatus as EvidenceRunStatus,
 )
-from src.infrastructure.evidence import documentation_catalog_builder
-from src.infrastructure.evidence.documentation_catalog_builder import (
-    DocumentationCatalogBuilder,
-)
-from src.infrastructure.evidence.phase_evidence_store import PhaseEvidenceStore
-from src.infrastructure.evidence.regression_catalog_builder import RegressionCatalogBuilder
+from scripts.evidence.phase_evidence_store import PhaseEvidenceStore
+from scripts.evidence.regression_catalog_builder import RegressionCatalogBuilder
 
 EVIDENCE_STORE_TEST_TIME = datetime(2026, 7, 15, tzinfo=UTC)
 EVIDENCE_STORE_TEST_BASELINE = "evidence-store-test-baseline"

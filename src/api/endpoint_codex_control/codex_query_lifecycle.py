@@ -7,6 +7,8 @@ from typing import TypeVar
 from fastapi import Request
 from pydantic import BaseModel
 from starlette.responses import Response
+from starlette.types import Receive, Scope, Send
+
 from src.application.codex.read_codex_content_usecase import content_http_fault
 from src.core.codex_contract.agent_content_contract import ContentErrorCode
 from src.core.exception_contract.http_fault_contract import HttpFaultException
@@ -53,7 +55,7 @@ class _BoundedQueryResponse(Response):
         )
         self._release = release
 
-    async def __call__(self, scope, receive, send) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             async with asyncio.timeout(30):
                 await super().__call__(scope, receive, send)

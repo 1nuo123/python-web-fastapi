@@ -18,29 +18,23 @@ class MemoryAtomicState(AtomicStatePort):
         self._records: dict[str, AtomicStateRecord] = {}
         self._lock = asyncio.Lock()
 
+    def _purge_if_expired(self, key: str, now: datetime) -> AtomicStateRecord | None:
+        current = self._records.get(key)
+        if current is not None and current.expires_at is not None and current.expires_at <= now:
+            self._records.pop(key)
+            return None
+        return current
+
     async def read(self, key: str) -> AtomicStateRecord | None:
         async with self._lock:
-            record = self._records.get(key)
-            if (
-                record is not None
-                and record.expires_at is not None
-                and record.expires_at <= datetime.now(UTC)
-            ):
-                self._records.pop(key, None)
-                return None
-            return record
+            return self._purge_if_expired(key, datetime.now(UTC))
 
     async def create(self, record: AtomicStateRecord) -> bool:
         async with self._lock:
-            current = self._records.get(record.key)
-            if (
-                current is not None
-                and current.expires_at is not None
-                and current.expires_at <= datetime.now(UTC)
-            ):
-                self._records.pop(record.key, None)
-                current = None
-            if current is not None:
+            now = datetime.now(UTC)
+            if self._purge_if_expired(record.key, now) is not None:
+                return False
+            if record.expires_at is not None and record.expires_at <= now:
                 return False
             self._records[record.key] = record
             return True
@@ -55,15 +49,13 @@ class MemoryAtomicState(AtomicStatePort):
 
         async with self._lock:
             now = datetime.now(UTC)
-            for key in (record.key, index_record.key):
-                current = self._records.get(key)
-                if (
-                    current is not None
-                    and current.expires_at is not None
-                    and current.expires_at <= now
-                ):
-                    self._records.pop(key, None)
-            if record.key in self._records or index_record.key in self._records:
+            for item in (record, index_record):
+                self._purge_if_expired(item.key, now)
+            if record.key == index_record.key or any(
+                item.key in self._records
+                or (item.expires_at is not None and item.expires_at <= now)
+                for item in (record, index_record)
+            ):
                 return False
             self._records[record.key] = record
             self._records[index_record.key] = index_record
@@ -78,7 +70,10 @@ class MemoryAtomicState(AtomicStatePort):
         expires_at: datetime | None,
     ) -> AtomicStateRecord | None:
         async with self._lock:
-            current = self._records.get(key)
+            now = datetime.now(UTC)
+            current = self._purge_if_expired(key, now)
+            if expires_at is not None and expires_at <= now:
+                return None
             if current is None or current.version != expected_version:
                 return None
             next_record = AtomicStateRecord(
@@ -92,7 +87,7 @@ class MemoryAtomicState(AtomicStatePort):
 
     async def delete(self, *, key: str, expected_version: int) -> bool:
         async with self._lock:
-            current = self._records.get(key)
+            current = self._purge_if_expired(key, datetime.now(UTC))
             if current is None or current.version != expected_version:
                 return False
             self._records.pop(key, None)

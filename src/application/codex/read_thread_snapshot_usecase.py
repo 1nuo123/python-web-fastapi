@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from pydantic import JsonValue
 
+from src.application.codex.codex_content_reference import CodexContentReferenceCodec
 from src.application.codex.codex_history_pagination import (
     CodexHistoryCursorStaleError,
     CodexHistoryPageResolver,
@@ -18,21 +19,20 @@ from src.application.codex.codex_history_pagination import (
 )
 from src.application.codex.codex_protocol_mapper import CodexProtocolMapper
 from src.application.codex.codex_thread_read_access import read_owned_codex_thread
-from src.application.codex.codex_content_reference import CodexContentReferenceCodec
 from src.application.codex.read_codex_content_usecase import content_http_fault
-from src.core.codex_contract.agent_content_contract import (
-    ReadableContentDescriptor,
-    ContentErrorCode,
-    ContentReadError,
-)
 from src.application.ports.codex_agent_command_dispatch_port import (
     CodexAgentCommandDispatchPort,
 )
 from src.application.ports.codex_control_port import CodexControlPort
 from src.application.ports.codex_realtime_event_port import CodexRealtimeEventPort
+from src.core.codex_contract.agent_content_contract import (
+    ContentErrorCode,
+    ContentReadError,
+    ReadableContentDescriptor,
+)
 from src.core.codex_contract.agent_history_window_contract import (
-    AgentHistoryWindowRequest,
     AgentBoundedHistoryWindowRequest,
+    AgentHistoryWindowRequest,
     AgentHistoryWindowResult,
 )
 from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
@@ -135,15 +135,18 @@ class ReadCodexThreadSnapshotUsecase:
                     or claims.window_cursor is None
                 ):
                     raise CodexHistoryCursorStaleError("历史窗口游标不属于当前读取范围。")
-            window = (AgentBoundedHistoryWindowRequest if bounded else AgentHistoryWindowRequest)(
-                **(
-                    {"content_mode": "bounded", "item_ids": tuple(requested_item_ids or ())}
-                    if bounded
-                    else {}
-                ),
-                limit=history_limit,
-                cursor=claims.window_cursor if claims else None,
-                revision=claims.history_revision if claims else None,
+            cursor = claims.window_cursor if claims else None
+            revision = claims.history_revision if claims else None
+            window = (
+                AgentBoundedHistoryWindowRequest(
+                    limit=history_limit,
+                    cursor=cursor,
+                    revision=revision,
+                    content_mode="bounded",
+                    item_ids=tuple(requested_item_ids or ()),
+                )
+                if bounded
+                else AgentHistoryWindowRequest(limit=history_limit, cursor=cursor, revision=revision)
             )
             params["history_window"] = window.model_dump(mode="json")
         command = CodexAgentCommand(
@@ -326,10 +329,9 @@ class ReadCodexThreadSnapshotUsecase:
         covered_item_ids: list[str] = []
         if isinstance(result.result, Mapping):
             product = result.result.get("productThreadRead")
-            if isinstance(product, Mapping) and isinstance(product.get("covered_item_ids"), list):
-                covered_item_ids = [
-                    value for value in product["covered_item_ids"] if isinstance(value, str)
-                ]
+            covered = product.get("covered_item_ids") if isinstance(product, Mapping) else None
+            if isinstance(covered, list):
+                covered_item_ids = [value for value in covered if isinstance(value, str)]
         return CodexThreadAuthoritySnapshot(
             source_epoch=mapped.source_epoch,
             source_seq=mapped.source_seq,

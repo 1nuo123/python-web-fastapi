@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Final, cast
 from uuid import UUID
@@ -80,7 +81,8 @@ from src.core.cryptography_contract.aead_envelope_contract import (
     AeadEnvelope,
 )
 from src.core.worktree_contract.worktree_contract import GitWorktreePolicy
-from src.domain.codex.host_status import CodexHostStatus
+from src.domain.codex.host_status import CodexHostStatus, CodexOperationStatus
+from src.domain.codex.operation_state_policy import CodexOperationStatePolicy
 from src.infrastructure.persistence.orm_model.codex_agent_credential_orm_model import (
     CodexAgentCredentialOrmModel,
 )
@@ -202,7 +204,7 @@ class CodexHostRepositoryImpl(CodexHostRepositoryPort):
                 app_server_schema_digest=snapshot.app_server_schema_digest,
                 status=snapshot.status,
                 capabilities=self._capabilities_payload(
-                    snapshot.capabilities, snapshot.doctor, snapshot.update
+                    snapshot.capabilities, snapshot.doctor, snapshot.update,snapshot.compatibility
                 ),
                 compatibility_state=snapshot.compatibility.state.value,
                 compatibility_reason_code=snapshot.compatibility.reason_code,
@@ -229,7 +231,7 @@ class CodexHostRepositoryImpl(CodexHostRepositoryPort):
                 app_server_schema_digest=snapshot.app_server_schema_digest,
                 status=snapshot.status,
                 capabilities=self._capabilities_payload(
-                    snapshot.capabilities, snapshot.doctor, snapshot.update
+                    snapshot.capabilities, snapshot.doctor, snapshot.update,snapshot.compatibility
                 ),
                 compatibility_state=snapshot.compatibility.state.value,
                 compatibility_reason_code=snapshot.compatibility.reason_code,
@@ -277,7 +279,13 @@ class CodexHostRepositoryImpl(CodexHostRepositoryPort):
                 updated_at=CodexHostOrmModel.updated_at,
             )
         elif isinstance(detail, CodexHostCompatibilityObservationDetail):
+            current=self._session.scalar(select(CodexHostOrmModel.capabilities).where(*conditions).with_for_update())
+            if current is None:
+                return None
+            payload=dict(current)
+            payload["authorization"]=detail.compatibility.model_dump(mode="json",exclude={"state","reason_code"})
             statement = statement.values(
+                capabilities=payload,
                 compatibility_state=detail.compatibility.state.value,
                 compatibility_reason_code=detail.compatibility.reason_code,
                 updated_at=CodexHostOrmModel.updated_at,
@@ -383,6 +391,7 @@ class CodexHostRepositoryImpl(CodexHostRepositoryPort):
 
     def _to_snapshot(self, row: CodexHostOrmModel) -> CodexHostSnapshot:
         capabilities = dict(row.capabilities)
+        authorization=capabilities.pop("authorization",{})
         health = capabilities.pop("runtime_health", {})
         health = health if isinstance(health, dict) else {}
         return CodexHostSnapshot(
@@ -398,10 +407,11 @@ class CodexHostRepositoryImpl(CodexHostRepositoryPort):
             capabilities=CodexHostCapabilities.model_validate(capabilities),
             doctor=CodexHostDoctorDetail.model_validate(health.get("doctor", {})),
             update=CodexHostUpdateDetail.model_validate(health.get("update", {})),
-            compatibility=CodexHostCompatibilityDetail(
-                state=CodexHostCompatibilityState(row.compatibility_state),
-                reason_code=row.compatibility_reason_code,
-            ),
+            compatibility=CodexHostCompatibilityDetail.model_validate({
+                **(authorization if isinstance(authorization,dict) else {}),
+                "state":CodexHostCompatibilityState(row.compatibility_state),
+                "reason_code":row.compatibility_reason_code,
+            }),
             last_seen_at=CodexRepositoryDatetimeConverter.normalize_optional(row.last_seen_at),
             revoked_at=CodexRepositoryDatetimeConverter.normalize_optional(row.revoked_at),
             created_at=CodexRepositoryDatetimeConverter.normalize_required(row.created_at),
@@ -414,8 +424,11 @@ class CodexHostRepositoryImpl(CodexHostRepositoryPort):
         capabilities: CodexHostCapabilities,
         doctor: CodexHostDoctorDetail,
         update_status: CodexHostUpdateDetail,
+        compatibility:CodexHostCompatibilityDetail|None=None,
     ) -> dict[str, JsonValue]:
         payload = capabilities.model_dump(mode="json")
+        if compatibility is not None:
+            payload["authorization"]=compatibility.model_dump(mode="json",exclude={"state","reason_code"})
         payload["runtime_health"] = {
             "doctor": doctor.model_dump(mode="json"),
             "update": update_status.model_dump(mode="json"),
@@ -1391,20 +1404,61 @@ class CodexOperationRepositoryImpl(CodexOperationRepositoryPort):
             )
         )
 
-    def save(self, snapshot: CodexControlOperationSnapshot) -> None:
-        """更新 operation 恢复状态。"""
+    def save(
+        self,
+        snapshot: CodexControlOperationSnapshot,
+        *,
+        authoritative: bool = False,
+    ) -> CodexControlOperationSnapshot:
+        """只写状态相关字段，竞态失利时返回库中实际结果。"""
 
-        payload = snapshot.model_dump(exclude={"projection"})
-        self._session.merge(
-            CodexControlOperationOrmModel(
-                **payload,
-                projection=(
-                    snapshot.projection.model_dump(mode="json")
-                    if snapshot.projection is not None
-                    else None
-                ),
+        model = CodexControlOperationOrmModel
+        target = CodexOperationStatus(snapshot.status)
+        allowed = CodexOperationStatePolicy.allowed_sources(target, authoritative=authoritative)
+        result = self._session.execute(
+            update(model)
+            .where(
+                model.operation_id == snapshot.operation_id,
+                model.command_id == snapshot.command_id,
+                model.owner_subject_id == snapshot.owner_subject_id,
+                model.status.in_(allowed),
             )
+            .values(
+                status=target.value,
+                thread_id=func.coalesce(model.thread_id, snapshot.thread_id),
+                accepted_at=func.coalesce(model.accepted_at, snapshot.accepted_at),
+                result_digest=func.coalesce(snapshot.result_digest, model.result_digest),
+                error_code=snapshot.error_code,
+                completed_at=snapshot.completed_at,
+                updated_at=snapshot.updated_at,
+            )
+            .execution_options(synchronize_session=False)
         )
+        changed = cast(int, getattr(result, "rowcount", 0)) == 1
+        row = self._session.scalars(
+            select(model)
+            .where(model.operation_id == snapshot.operation_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one()
+        current = self._to_snapshot(row)
+        if (
+            not changed
+            and authoritative
+            and target in CodexOperationStatePolicy.TERMINAL
+            and current.status in CodexOperationStatePolicy.TERMINAL
+            and current.status != snapshot.status
+        ):
+            logging.getLogger(__name__).warning(
+                "codex.operation.terminal_conflict",
+                extra={
+                    "operation_id": str(snapshot.operation_id),
+                    "command_id": str(snapshot.command_id),
+                    "current_status": current.status,
+                    "incoming_status": snapshot.status,
+                },
+            )
+        return current
 
     def _to_snapshot(
         self,
@@ -1452,16 +1506,77 @@ class CodexCommandOutboxRepositoryImpl(CodexCommandOutboxRepositoryPort):
     def add(self, snapshot: CodexCommandOutboxSnapshot) -> None:
         self._session.add(self._to_orm(snapshot))
 
-    def save(self, snapshot: CodexCommandOutboxSnapshot) -> None:
-        self._session.merge(self._to_orm(snapshot))
-
-    def get_by_command_id(self, command_id: UUID) -> CodexCommandOutboxSnapshot | None:
-        row = self._session.scalars(
-            select(CodexCommandOutboxOrmModel).where(
-                CodexCommandOutboxOrmModel.command_id == command_id
+    def save(
+        self,
+        snapshot: CodexCommandOutboxSnapshot,
+        *,
+        expected_version: int,
+        expected_claimer: str | None = None,
+    ) -> bool:
+        model = CodexCommandOutboxOrmModel
+        statement = update(model).where(
+            model.command_id == snapshot.command_id,
+            model.operation_id == snapshot.operation_id,
+            model.version == expected_version,
+            model.state.not_in((CodexCommandOutboxState.COMPLETED, CodexCommandOutboxState.FAILED)),
+        )
+        if expected_claimer is not None:
+            statement = statement.where(
+                model.state == CodexCommandOutboxState.CLAIMED,
+                model.claimed_by == expected_claimer,
             )
-        ).one_or_none()
+        result = self._session.execute(
+            statement.values(
+                state=snapshot.state.value,
+                route_epoch=snapshot.route_epoch,
+                available_at=snapshot.available_at,
+                claimed_by=None,
+                claimed_at=None,
+                accepted_at=snapshot.accepted_at,
+                completed_at=snapshot.completed_at,
+                last_error_code=snapshot.last_error_code,
+                updated_at=snapshot.updated_at,
+                version=model.version + 1,
+            ).execution_options(synchronize_session=False)
+        )
+        return cast(int, getattr(result, "rowcount", 0)) == 1
+
+    def get_by_command_id(
+        self, command_id: UUID, *, for_update: bool = False
+    ) -> CodexCommandOutboxSnapshot | None:
+        statement = select(CodexCommandOutboxOrmModel).where(
+            CodexCommandOutboxOrmModel.command_id == command_id
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        row = self._session.scalars(statement.execution_options(populate_existing=True)).one_or_none()
         return None if row is None else self._to_snapshot(row)
+
+    def _claim(
+        self, row: CodexCommandOutboxOrmModel, claimed_by: str, current_time: datetime
+    ) -> CodexCommandOutboxSnapshot | None:
+        model = CodexCommandOutboxOrmModel
+        statement = (
+            update(model)
+            .where(
+                model.command_id == row.command_id,
+                model.version == row.version,
+                model.state == row.state,
+                model.claimed_by == row.claimed_by,
+            )
+            .values(
+                state=CodexCommandOutboxState.CLAIMED.value,
+                claimed_by=claimed_by,
+                claimed_at=current_time,
+                dispatch_attempt=model.dispatch_attempt + 1,
+                updated_at=current_time,
+                version=model.version + 1,
+            )
+            .returning(model)
+            .execution_options(populate_existing=True, synchronize_session=False)
+        )
+        claimed = self._session.scalars(statement).one_or_none()
+        return self._to_snapshot(claimed) if claimed is not None else None
 
     def claim_ready(
         self,
@@ -1497,15 +1612,10 @@ class CodexCommandOutboxRepositoryImpl(CodexCommandOutboxRepositoryPort):
             .limit(limit)
         )
         rows = list(self._session.scalars(statement).all())
-        for row in rows:
-            row.state = CodexCommandOutboxState.CLAIMED.value
-            row.claimed_by = claimed_by
-            row.claimed_at = current_time
-            row.dispatch_attempt += 1
-            row.updated_at = current_time
-            row.version += 1
-        self._session.flush()
-        return [self._to_snapshot(row) for row in rows]
+        return [
+            claimed for row in rows
+            if (claimed := self._claim(row, claimed_by, current_time)) is not None
+        ]
 
     def claim_by_command_id(
         self,
@@ -1513,36 +1623,23 @@ class CodexCommandOutboxRepositoryImpl(CodexCommandOutboxRepositoryPort):
         command_id: UUID,
         claimed_by: str,
         current_time: datetime,
+        route_epoch: int | None = None,
     ) -> CodexCommandOutboxSnapshot | None:
-        row = self._session.scalars(
-            select(CodexCommandOutboxOrmModel)
-            .where(
-                CodexCommandOutboxOrmModel.command_id == command_id,
-                CodexCommandOutboxOrmModel.state.in_(
-                    (
-                        CodexCommandOutboxState.PENDING.value,
-                        CodexCommandOutboxState.DEFERRED.value,
-                        CodexCommandOutboxState.ROUTED.value,
-                    )
-                ),
-                or_(
-                    CodexCommandOutboxOrmModel.available_at <= current_time,
-                    CodexCommandOutboxOrmModel.state == CodexCommandOutboxState.ROUTED.value,
-                ),
-                CodexCommandOutboxOrmModel.expires_at > current_time,
+        model = CodexCommandOutboxOrmModel
+        eligibility = (
+            and_(model.state == CodexCommandOutboxState.ROUTED, model.route_epoch == route_epoch)
+            if route_epoch is not None
+            else and_(
+                model.state.in_((CodexCommandOutboxState.PENDING, CodexCommandOutboxState.DEFERRED)),
+                model.available_at <= current_time,
             )
+        )
+        row = self._session.scalars(
+            select(model)
+            .where(model.command_id == command_id, eligibility, model.expires_at > current_time)
             .with_for_update(skip_locked=True)
         ).one_or_none()
-        if row is None:
-            return None
-        row.state = CodexCommandOutboxState.CLAIMED.value
-        row.claimed_by = claimed_by
-        row.claimed_at = current_time
-        row.dispatch_attempt += 1
-        row.updated_at = current_time
-        row.version += 1
-        self._session.flush()
-        return self._to_snapshot(row)
+        return None if row is None else self._claim(row, claimed_by, current_time)
 
     def delete_completed_before(self, completed_before: datetime) -> int:
         rows = list(

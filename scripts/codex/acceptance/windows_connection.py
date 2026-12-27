@@ -7,11 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import logging
 import os
-import socket
 import ssl
 import subprocess
 import sys
@@ -25,14 +23,18 @@ from uuid import uuid4
 import httpx
 import psutil
 import uvicorn
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives import serialization
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from scripts.codex.acceptance._support import (
+    allocate_free_loopback_port,
+    build_acceptance_subprocess_env,
+    build_tls_ssl_context,
+    generate_loopback_tls_certificate,
+    wait_until,
+    websocket_endpoint,
+)
 from scripts.codex.acceptance.connection_lifecycle import (
     activate_connected_host,
     handshake_recovery,
@@ -42,7 +44,6 @@ from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
 from src.core.codex_contract.connection_session_contract import CodexHostOfflineError
 from src.core.http_contract.outbound_http_client_contract import AsyncHttpClientDetail
 from src.domain.codex.agent_command_policy import calculate_agent_request_digest
-from src.domain.codex.codex_compatibility_policy import CodexCompatibilityReason
 from src.infrastructure.codex_agent.agent_command_journal import AgentCommandJournal
 from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
 from src.infrastructure.codex_agent.agent_configuration import (
@@ -67,6 +68,7 @@ from test.fixtures.codex_device_authorization_test_support import (
     CodexDeviceAuthorizationTestSupport as DeviceSupport,
 )
 
+ROOT = Path(__file__).resolve().parents[3]
 
 class FaultBoundary:
     """只在真实网络入口注入失败，不替换产品连接、鉴权或执行实现。"""
@@ -160,53 +162,6 @@ class FaultBoundary:
         await self.app(scope, delayed_receive, delayed_send)
 
 
-def certificate(directory):
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "agent-loopback-acceptance")])
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime.now(UTC) - timedelta(minutes=1))
-        .not_valid_after(datetime.now(UTC) + timedelta(days=4))
-        .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-            critical=False,
-        )
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
-    )
-    certpath, keypath = directory / "ca.pem", directory / "tls.key"
-    certpath.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    keypath.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    return certpath, keypath
-
-
-async def until(predicate, *, timeout=90, task=None):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not predicate():
-        if task is not None and task.done():
-            await task
-            raise AssertionError("Agent运行循环提前结束")
-        if asyncio.get_running_loop().time() >= deadline:
-            for pending in asyncio.all_tasks():
-                print(
-                    "acceptance pending",
-                    pending.get_name(),
-                    [f"{frame.f_code.co_name}:{frame.f_lineno}" for frame in pending.get_stack()],
-                )
-            raise TimeoutError("端到端条件未在截止时间内成立")
-        await asyncio.sleep(0.1)
-
-
 async def binary_acceptance(directory, settings, app, boundary, report):
     import rtoml
 
@@ -237,8 +192,8 @@ async def binary_acceptance(directory, settings, app, boundary, report):
         deployment_state="unconfigured",
         connection=None,
         agent_version=WindowsAgentFileVersionReader().read(executable),
-        expected_codex_version=settings.protocol.expected_codex_version,
-        app_server_schema_digest=settings.protocol.app_server_schema_digest,
+        minimum_codex_version=settings.protocol.minimum_codex_version,
+        blocked_codex_versions=settings.protocol.blocked_codex_versions,
     )
     bootpath = directory / "agent-bootstrap.toml"
     bootpath.write_text(
@@ -270,7 +225,7 @@ async def binary_acceptance(directory, settings, app, boundary, report):
 
         if "--connection-lifecycle" in sys.argv:
             await activate_connected_host(settings, runtime, boundary, report, waiting)
-        await until(ready, timeout=120, task=waiting)
+        await wait_until(ready, timeout=120, task=waiting)
         status = status_store.read()
         assert status is not None and status.process_id
         pid = status.process_id
@@ -300,7 +255,7 @@ async def binary_acceptance(directory, settings, app, boundary, report):
                 boundary.delay_next_ticket = ticket_delay
                 boundary.hello_delays = [hello_delay]
                 previous.close(1012, "acceptance_recovery")
-                await until(
+                await wait_until(
                     lambda: (
                         ready()
                         and runtime.connection_registry._leases[settings.agent.host_id].epoch
@@ -346,7 +301,7 @@ async def binary_acceptance(directory, settings, app, boundary, report):
             {"name": "packaged duplicate run rejected by existing singleton lock", "passed": True}
         )
         psutil.Process(pid).kill()
-        await until(lambda: not any(child.is_running() for child in descendants), timeout=15)
+        await wait_until(lambda: not any(child.is_running() for child in descendants), timeout=15)
         await asyncio.wait_for(waiting, 20)
         stale = status_store.read()
         assert stale is not None and stale.connection_state == "stopped"
@@ -399,13 +354,14 @@ async def scheduler_acceptance(args, directory, settings, runtime, status_store,
     controller = WindowsAgentTaskController(
         task_name=task_name, run_process_backend=process_backend
     )
-    env = {
-        **os.environ,
-        "AGENT_ACCEPTANCE_TASK": task_name,
-        "AGENT_ACCEPTANCE_EXE": args[0],
-        "AGENT_ACCEPTANCE_ARGS": subprocess.list2cmdline(args[1:]),
-        "AGENT_ACCEPTANCE_DIRECTORY": str(directory),
-    }
+    env = build_acceptance_subprocess_env(
+        {
+            "AGENT_ACCEPTANCE_TASK": task_name,
+            "AGENT_ACCEPTANCE_EXE": args[0],
+            "AGENT_ACCEPTANCE_ARGS": subprocess.list2cmdline(args[1:]),
+            "AGENT_ACCEPTANCE_DIRECTORY": str(directory),
+        }
+    )
 
     async def powershell(script):
         process = await asyncio.create_subprocess_exec(
@@ -452,7 +408,7 @@ $definition.Task.RegistrationInfo.URI = '\\' + $env:AGENT_ACCEPTANCE_TASK
 Register-ScheduledTask -TaskName $env:AGENT_ACCEPTANCE_TASK -Xml $definition.OuterXml | Out-Null
 Start-ScheduledTask -TaskName $env:AGENT_ACCEPTANCE_TASK
 """)
-        await until(lambda: ready_pid({None}), timeout=90)
+        await wait_until(lambda: ready_pid({None}), timeout=90)
         if "--pause-only" not in sys.argv:
             before = status_store.read().process_id
             report["scheduler_initial_pid"] = before
@@ -467,8 +423,8 @@ Start-ScheduledTask -TaskName $env:AGENT_ACCEPTANCE_TASK
             )
             children = psutil.Process(before).children(recursive=True)
             psutil.Process(before).kill()
-            await until(lambda: not any(child.is_running() for child in children), timeout=15)
-            await until(lambda: ready_pid({None, before}), timeout=180)
+            await wait_until(lambda: not any(child.is_running() for child in children), timeout=15)
+            await wait_until(lambda: ready_pid({None, before}), timeout=180)
             report["scenarios"].append(
                 {
                     "name": "Task Scheduler restarts crashed packaged Agent using existing policy",
@@ -479,7 +435,7 @@ Start-ScheduledTask -TaskName $env:AGENT_ACCEPTANCE_TASK
         children = psutil.Process(current).children(recursive=True)
         await asyncio.to_thread(controller.pause)
         assert controller.read_status().state == "Disabled"
-        await until(
+        await wait_until(
             lambda: (
                 not psutil.pid_exists(current) and not any(child.is_running() for child in children)
             ),
@@ -496,7 +452,7 @@ Start-ScheduledTask -TaskName $env:AGENT_ACCEPTANCE_TASK
             }
         )
         await asyncio.to_thread(controller.start)
-        await until(lambda: ready_pid({None, current}), timeout=90)
+        await wait_until(lambda: ready_pid({None, current}), timeout=90)
         report["scenarios"].append(
             {
                 "name": "explicit resume enables the same task and restores command-ready",
@@ -531,6 +487,7 @@ async def main():
     # Candidate profiles go through the same Registry validation and admission rules.
     # This scoped test injection changes only the source directory, never review status.
     from unittest.mock import patch
+
     from src.infrastructure.codex_agent.app_server_manifest_registry import (
         AppServerManifestRegistry,
     )
@@ -575,13 +532,12 @@ async def main():
     )
     if rejection not in (None, "403", "525", "526", "tls"):
         raise ValueError("Unsupported rejection scenario")
-    profile = AppServerManifestRegistry().recommended_manifest(
-        next((arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--codex-version=")), None)
-    )
+    from src.infrastructure.codex_agent.agent_runtime_version import AGENT_SOURCE_VERSION
+    baseline=AppServerManifestRegistry().used_contract.baseline_codex_version
     report = {
         "environment": (
             "Windows; real TLS/WSS; product ASGI routes; SQLite/local bus; "
-            f"real Codex {profile.header.codex_version}"
+            f"Codex schema baseline {baseline}"
         ),
         "scenarios": [],
         "acceptance_runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -617,11 +573,8 @@ async def main():
         prefix="codex-connection-e2e-", ignore_cleanup_errors=True
     )
     directory = Path(temporary.name)
-    cert, key = certificate(directory)
-    listen = socket.socket()
-    listen.bind(("127.0.0.1", 0))
-    port = listen.getsockname()[1]
-    listen.close()
+    cert, key = generate_loopback_tls_certificate(directory)
+    port = allocate_free_loopback_port()
     origin = f"https://127.0.0.1:{port}"
     os.environ["AUTH_BOOTSTRAP_ADMIN_PASSWORD"] = "admin"
     app = TestAppFactory().create(
@@ -696,7 +649,7 @@ async def main():
     proxy = None
     proxy_environment = {}
     try:
-        await until(lambda: server.started, task=server_task)
+        await wait_until(lambda: server.started, task=server_task)
         if "--caddy-reload" in sys.argv:
             from scripts.codex.acceptance.caddy_reload import run_caddy_reload
 
@@ -733,7 +686,7 @@ async def main():
 
         def enroll():
             with httpx.Client(
-                base_url=origin, verify=str(cert), trust_env=False, timeout=30
+                base_url=origin, verify=build_tls_ssl_context(cert), trust_env=False, timeout=30
             ) as browser:
                 device = DeviceSupport.authorize_device(browser)
                 token = DeviceSupport.issue_browser_access_token(browser)
@@ -765,8 +718,7 @@ async def main():
                     "key_id": device.key_id,
                     "display_name": "连接稳定性验收",
                     "deployment_profile": "development",
-                    "control_plane_url": origin.replace("https:", "wss:")
-                    + "/internal/codex-agents/connect",
+                    "control_plane_url": websocket_endpoint(origin, "/internal/codex-agents/connect"),
                     "control_plane_api_url": origin,
                     "state_database": directory / "state.sqlite",
                     "ca_certificate_path": cert,
@@ -779,9 +731,7 @@ async def main():
                 },
                 "protocol": {
                     "agent_schema_version": "2.0",
-                    "agent_version": app.state.container.resource_mount.get_codex_control_runtime().settings.agent_release_version,
-                    "expected_codex_version": profile.header.codex_version,
-                    "app_server_schema_digest": profile.detail.json_schema_bundle_sha256,
+                    "agent_version": AGENT_SOURCE_VERSION,
                 },
                 "workspaces": [
                     {
@@ -837,7 +787,7 @@ async def main():
         if rejection == "tls":
             untrusted = directory / "untrusted"
             untrusted.mkdir()
-            wrong_ca, _ = certificate(untrusted)
+            wrong_ca, _ = generate_loopback_tls_certificate(untrusted)
             settings = settings.model_copy(
                 update={
                     "agent": settings.agent.model_copy(update={"ca_certificate_path": wrong_ca})
@@ -892,45 +842,39 @@ async def main():
         if "--runtime-recovery" in sys.argv:
             boundary.consume_next_ticket = False
             run_task = asyncio.create_task(channel.run())
-            await until(lambda: channel._hello_ack_event.is_set(), task=run_task)
-            assert not channel._connection_ready and channel._local_issue == "cli_not_found"
+            await wait_until(lambda: channel._hello_ack_event.is_set(), task=run_task)
+            assert not channel._connection_ready and channel.app_server_coordinator.local_issue == "cli.missing"
             runtime = app.state.container.resource_mount.get_codex_control_runtime()
             lease = await runtime.connection_registry.read(device.host_id)
             assert not lease.allowed_commands
-            assert channel._supervisor.current_handle is None
+            assert channel.app_server_coordinator.supervisor.current_handle is None
             Path(settings.agent.codex_binary).write_text(
                 "@echo off\n" + recovery_delegate + " %*\n", encoding="utf-8"
             )
-            await until(lambda: channel._connection_ready, timeout=120, task=run_task)
-            assert channel._supervisor.handle.profile is not None
+            await wait_until(lambda: channel._connection_ready, timeout=120, task=run_task)
+            assert channel.app_server_coordinator.supervisor.handle.profile is not None
             Path(settings.agent.codex_binary).write_text(
                 '@echo off\nif "%1"=="--version" (echo codex-cli 9.9.9 & exit /b 0)\n'
                 + recovery_delegate
                 + " %*\n",
                 encoding="utf-8",
             )
-            await until(
-                lambda: (
-                    channel._local_issue == CodexCompatibilityReason.UNKNOWN_VERSION_READ_ONLY.value
-                    and channel._hello_ack_event.is_set()
-                ),
-                timeout=90,
-                task=run_task,
+            await wait_until(
+                lambda: channel.app_server_coordinator.observed_version=="9.9.9" and channel._connection_ready,
+                timeout=120,task=run_task,
             )
-            assert not channel._connection_ready
-            assert channel._supervisor.current_handle is None
-            lease = await runtime.connection_registry.read(device.host_id)
-            assert not lease.allowed_commands
-            epoch = channel._connection_epoch
+            lease=await runtime.connection_registry.read(device.host_id)
+            assert "thread.start" in lease.allowed_commands
+            epoch = channel.generation_fence.connection_epoch
             await asyncio.sleep(settings.agent.heartbeat_seconds + 1)
-            assert channel._connection_epoch == epoch
+            assert channel.generation_fence.connection_epoch == epoch
             Path(settings.agent.codex_binary).write_text(
                 "@echo off\n" + recovery_delegate + " %*\n", encoding="utf-8"
             )
-            await until(lambda: channel._connection_ready, timeout=90, task=run_task)
+            await wait_until(lambda: channel._connection_ready, timeout=90, task=run_task)
             report["scenarios"].append(
                 {
-                    "name": "idle CLI identity change reselects profile; unknown version retains stable management; known version automatically recovers",
+                    "name": "idle CLI identity change re-evaluates unchanged schema and retains execution",
                     "passed": True,
                 }
             )
@@ -962,7 +906,7 @@ async def main():
             boundary.consume_next_ticket = False
         run_task = asyncio.create_task(channel.run())
         if rejection is not None:
-            await until(lambda: channel._connection_state == "blocked", task=run_task)
+            await wait_until(lambda: channel._connection_state == "blocked", task=run_task)
             expected = (
                 "tls_validation_failed"
                 if rejection == "tls"
@@ -1008,13 +952,13 @@ async def main():
                 run_task,
                 activate_callback=browser_activate if "--browser-activation" in sys.argv else None,
             )
-        await until(lambda: channel._connection_ready, timeout=120, task=run_task)
+        await wait_until(lambda: channel._connection_ready, timeout=120, task=run_task)
         lease = await runtime.connection_registry.read(device.host_id)
-        await until(
+        await wait_until(
             lambda: lease.sender._confirmed_generation == channel._execution.generation,
             task=run_task,
         )
-        first = channel._supervisor.handle
+        first = channel.app_server_coordinator.supervisor.handle
         if lifecycle:
             await handshake_recovery(channel, runtime, boundary, report, run_task, candidate)
             report["passed"] = True
@@ -1085,12 +1029,12 @@ async def main():
             assert boundary.auth_peers[-1] in proxy.upstream_peers
             previous_tickets = len(boundary.tickets)
             proxy.interrupt_tunnels()
-            await until(lambda: not channel._connection_ready, task=run_task)
-            await until(
+            await wait_until(lambda: not channel._connection_ready, task=run_task)
+            await wait_until(
                 lambda: channel._connection_ready and len(boundary.tickets) > previous_tickets,
                 task=run_task,
             )
-            assert channel._supervisor.handle.instance_id == first.instance_id
+            assert channel.app_server_coordinator.supervisor.handle.instance_id == first.instance_id
             assert boundary.websocket_peers[-1] in proxy.upstream_peers
             assert boundary.auth_peers[-1] in proxy.upstream_peers
             assert boundary.ticket_reuse == 0
@@ -1258,17 +1202,17 @@ async def main():
             )
         )
         await asyncio.wait_for(upstream_done.wait(), 15)
-        epoch = channel._connection_epoch
+        epoch = channel.generation_fence.connection_epoch
         lease = await runtime.connection_registry.read(device.host_id)
         lease.close(1012, "acceptance_result_disconnect")
         try:
             await delivery
         except (TimeoutError, CodexHostOfflineError):
             pass
-        await until(
-            lambda: channel._connection_ready and channel._connection_epoch != epoch, task=run_task
+        await wait_until(
+            lambda: channel._connection_ready and channel.generation_fence.connection_epoch != epoch, task=run_task
         )
-        await until(
+        await wait_until(
             lambda: (
                 (r := journal.read(str(command.command_id))) is not None
                 and r.state.value not in ("received", "executing", "accepted")
@@ -1279,7 +1223,7 @@ async def main():
         record = journal.read(str(command.command_id))
         assert record is not None and record.state.value == "completed", str(record)
         lease = await runtime.connection_registry.read(device.host_id)
-        await until(
+        await wait_until(
             lambda: lease.sender._confirmed_generation == channel._execution.generation,
             task=run_task,
         )
@@ -1296,20 +1240,20 @@ async def main():
             }
         )
         # 服务端真实关闭信号1012贯穿route/session/Agent；短断线不得重建执行进程。
-        epoch = channel._connection_epoch
+        epoch = channel.generation_fence.connection_epoch
         lease = await runtime.connection_registry.read(device.host_id)
         lease.close(1012, "acceptance_restart")
-        await until(
-            lambda: channel._connection_ready and channel._connection_epoch != epoch, task=run_task
+        await wait_until(
+            lambda: channel._connection_ready and channel.generation_fence.connection_epoch != epoch, task=run_task
         )
-        assert channel._supervisor.handle.instance_id == first.instance_id
+        assert channel.app_server_coordinator.supervisor.handle.instance_id == first.instance_id
         report["scenarios"].append(
             {
                 "name": "negotiated short disconnect retains process",
                 "passed": True,
                 "pid": first.process.pid,
                 "epoch_before": epoch,
-                "epoch_after": channel._connection_epoch,
+                "epoch_after": channel.generation_fence.connection_epoch,
             }
         )
         # 按实际收到的租约期限观察退出，不把历史配置值当成产品契约。
@@ -1320,7 +1264,7 @@ async def main():
             channel._execution.remaining_seconds + settings.agent.close_timeout_seconds + 5
         )
         report["lease_expiry_wait_seconds"] = expiry_wait
-        await until(
+        await wait_until(
             lambda: first.process.returncode is not None, timeout=expiry_wait, task=run_task
         )
         assert not psutil.pid_exists(first.process.pid)
@@ -1328,10 +1272,10 @@ async def main():
             {"name": "lease expiry confirms process tree stopped", "passed": True}
         )
         boundary.failures.clear()
-        await until(
+        await wait_until(
             lambda: (
                 channel._connection_ready
-                and channel._supervisor.handle.instance_id != first.instance_id
+                and channel.app_server_coordinator.supervisor.handle.instance_id != first.instance_id
             ),
             task=run_task,
         )
@@ -1342,32 +1286,32 @@ async def main():
         runtime.settings = runtime.settings.model_copy(
             update={"agent_lease_continuity_enabled": False}
         )
-        epoch = channel._connection_epoch
+        epoch = channel.generation_fence.connection_epoch
         lease = await runtime.connection_registry.read(device.host_id)
         lease.close(1012, "acceptance_rollback")
-        await until(
+        await wait_until(
             lambda: (
                 channel._connection_ready
-                and channel._connection_epoch != epoch
+                and channel.generation_fence.connection_epoch != epoch
                 and not channel._continuity
             ),
             task=run_task,
         )
-        fallback = channel._supervisor.handle
-        epoch = channel._connection_epoch
+        fallback = channel.app_server_coordinator.supervisor.handle
+        epoch = channel.generation_fence.connection_epoch
         lease = await runtime.connection_registry.read(device.host_id)
         lease.close(1012, "acceptance_legacy")
-        await until(
-            lambda: channel._connection_ready and channel._connection_epoch != epoch, task=run_task
+        await wait_until(
+            lambda: channel._connection_ready and channel.generation_fence.connection_epoch != epoch, task=run_task
         )
-        assert channel._supervisor.handle.instance_id != fallback.instance_id
+        assert channel.app_server_coordinator.supervisor.handle.instance_id != fallback.instance_id
         report["scenarios"].append(
             {"name": "unnegotiated reconnect stops old execution", "passed": True}
         )
         # 原通道停止回执后才允许解除账号级draining，不以45秒计时冒充停止。
         lease = await runtime.connection_registry.read(device.host_id)
         await runtime.connection_registry.revoke(device.host_id)
-        await until(lambda: channel._connection_state == "blocked", task=run_task)
+        await wait_until(lambda: channel._connection_state == "blocked", task=run_task)
         state = await runtime.active_host.read("user-admin")
         assert state.draining_host_id is None and state.active_host_id is None
         assert run_task is not None and not run_task.done()

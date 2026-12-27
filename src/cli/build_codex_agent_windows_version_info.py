@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from src.cli.cli_logging import configure_cli_stderr_logging
+
+logger = logging.getLogger(__name__)
 
 
 class WindowsVersionInfoBuildCommand(BaseModel):
@@ -78,6 +82,7 @@ class CodexAgentWindowsVersionInfoCli:
     def execute(self, argv: Sequence[str] | None = None) -> int:
         """解析版本与输出路径后生成资源。"""
 
+        configure_cli_stderr_logging()
         parser = argparse.ArgumentParser(description="生成 Codex Remote Agent Windows版本资源")
         parser.add_argument("--version", required=True)
         parser.add_argument("--output", required=True, type=Path)
@@ -87,7 +92,7 @@ class CodexAgentWindowsVersionInfoCli:
             output=arguments.output,
         )
         CodexAgentWindowsVersionInfoBuilder().build(command)
-        logger.info("Agent Windows版本资源已生成：{}", command.output)
+        logger.info("Agent Windows版本资源已生成：%s", command.output)
         return 0
 
 

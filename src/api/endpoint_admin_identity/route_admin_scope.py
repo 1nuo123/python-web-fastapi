@@ -50,13 +50,7 @@ from src.application.ports.admin_identity_port import (
     ADMIN_IDENTITY_QUERY_LIMIT_MINIMUM,
     AdminScopeListQuery,
 )
-from src.core.auth_contract.authenticated_principal_contract import (
-    AuthenticatedPrincipal,
-)
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
-from src.domain.auth.admin_route_authorization_policy import (
-    ADMIN_IDENTITY_SCOPE_MANAGE_AUTHORIZATION_REQUIREMENT,
-)
 
 
 class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
@@ -86,7 +80,7 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
 
         snapshots = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_list_admin_scopes_usecase(request).execute,
+            callable_object=self._accessor.read_admin_scope_service(request).list_scopes,
             query=AdminScopeListQuery(
                 keyword=keyword,
                 enabled=enabled,
@@ -113,7 +107,7 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
 
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_get_admin_scope_usecase(request).execute,
+            callable_object=self._accessor.read_admin_scope_service(request).get_scope,
             scope_code=scope_code,
         )
         return self._build_response(
@@ -133,24 +127,24 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
         创建管理员 scope。
         """
 
-        principal = self._read_scope_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminScopeCreateRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.SCOPE_CREATE,
+            target_kind=ADMIN_IDENTITY_TARGET_SCOPE,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_create_admin_scope_usecase(request).execute,
+            callable_object=self._accessor.read_admin_scope_service(request).create_scope,
             command=AdminScopeCreateCommand(
                 scope_code=detail.scope_code,
                 scope_name=detail.scope_name,
                 description=detail.description,
                 enabled=detail.enabled,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.SCOPE_CREATE,
-            target_kind=ADMIN_IDENTITY_TARGET_SCOPE,
-            target_id=detail.scope_code,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -170,11 +164,17 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
         更新管理员 scope。
         """
 
-        principal = self._read_scope_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminScopeUpdateRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.SCOPE_UPDATE,
+            target_kind=ADMIN_IDENTITY_TARGET_SCOPE,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_update_admin_scope_usecase(request).execute,
+            callable_object=self._accessor.read_admin_scope_service(request).update_scope,
             command=AdminScopeUpdateCommand(
                 actor_subject_id=principal.subject_id,
                 scope_code=scope_code,
@@ -182,13 +182,7 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
                 description=detail.description,
                 enabled=detail.enabled,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.SCOPE_UPDATE,
-            target_kind=ADMIN_IDENTITY_TARGET_SCOPE,
-            target_id=scope_code,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -207,18 +201,18 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
         删除管理员 scope。
         """
 
-        principal = self._read_scope_manage_principal(request)
-        result = await self._accessor.read_request_execution_bridge(request).run_sync(
-            execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_delete_admin_scope_usecase(request).execute,
-            command=AdminScopeDeleteCommand(scope_code=scope_code),
-        )
-        self._record_identity_change(
+        principal = self._accessor.read_authenticated_principal(request)
+        audit_context = self._build_audit_context(
             request=request,
             principal=principal,
             operation_name=AdminIdentityOperationName.SCOPE_DELETE,
             target_kind=ADMIN_IDENTITY_TARGET_SCOPE,
-            target_id=scope_code,
+        )
+        result = await self._accessor.read_request_execution_bridge(request).run_sync(
+            execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
+            callable_object=self._accessor.read_admin_scope_service(request).delete_scope,
+            command=AdminScopeDeleteCommand(scope_code=scope_code),
+            audit_context=audit_context,
         )
         detail = AdminIdentityDeleteResultPayload.from_result(
             kind=ADMIN_SCOPE_DELETE_RESULT_KIND,
@@ -271,17 +265,4 @@ class AdminScopeRouteCatalog(AdminIdentityRouteSupport):
             methods=[ADMIN_IDENTITY_METHOD_DELETE],
             response_model=ResponseEnvelope[AdminIdentityEnvelope],
             dependencies=[Depends(self.require_identity_scope_manage)],
-        )
-
-    def _read_scope_manage_principal(
-        self,
-        request: Request,
-    ) -> AuthenticatedPrincipal:
-        """
-        读取管理员 scope 管理权限主体。
-        """
-
-        return self._accessor.read_authorized_principal(
-            request,
-            ADMIN_IDENTITY_SCOPE_MANAGE_AUTHORIZATION_REQUIREMENT,
         )

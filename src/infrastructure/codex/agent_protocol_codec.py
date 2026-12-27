@@ -1,31 +1,21 @@
-"""Agent protocol v1/v2 独立 codec 与边界 mapper。"""
+"""Agent protocol v2 线协议 codec 与内部命令边界 mapper。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import StrEnum
-from typing import Final, Literal, TypeAlias, cast
-from uuid import UUID, uuid4
+from typing import Final, Literal, cast
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import JsonValue
 
-from src.core.codex_contract.agent_protocol_contract import (
-    CodexAgentApprovalOpened,
-    CodexAgentCommand,
-    CodexAgentCommandAck,
-    CodexAgentCommandResult,
-    CodexAgentHeartbeat,
-    CodexAgentHello,
-    CodexAgentHelloAck,
-    CodexAgentRealtimeEvent,
-    CodexAgentStateSnapshot,
-)
+from src.core.codex_contract.agent_protocol_contract import CodexAgentCommand
 from src.core.codex_contract.agent_protocol_v2_contract import (
     AgentApprovalReplyCommandDetail,
+    AgentCommandDetail,
     AgentCommandHeader,
-    AgentContentReadCommandDetail,
     AgentCommandV2Detail,
+    AgentContentReadCommandDetail,
     AgentProtocolMessageType,
     AgentProtocolV2Detail,
     AgentProtocolV2Envelope,
@@ -135,100 +125,42 @@ AGENT_COMMAND_PARAM_NAMES: Final = {
     TURN_INTERRUPT_COMMAND_TYPE: frozenset({WORKSPACE_KEY_PARAM, THREAD_ID_PARAM, TURN_ID_PARAM}),
 }
 TEXT_INPUT_PARAM_NAMES: Final = frozenset({TYPE_PARAM, TEXT_PARAM, TEXT_ELEMENTS_PARAM})
-
-
-class AgentV1MessageType(StrEnum):
-    """v1 frame 的封闭消息类型。"""
-
-    HELLO = "hello"
-    HELLO_ACK = "hello_ack"
-    HEARTBEAT = "heartbeat"
-    COMMAND = "command"
-    COMMAND_ACK = "command.ack"
-    COMMAND_RESULT = "command.result"
-    STATE_SNAPSHOT = "state.snapshot"
-    REALTIME_EVENT = "realtime.event"
-    APPROVAL_OPENED = "approval.opened"
-
-
-AgentV1Payload: TypeAlias = (
-    CodexAgentHello
-    | CodexAgentHelloAck
-    | CodexAgentHeartbeat
-    | CodexAgentCommand
-    | CodexAgentCommandAck
-    | CodexAgentCommandResult
-    | CodexAgentStateSnapshot
-    | CodexAgentRealtimeEvent
-    | CodexAgentApprovalOpened
-)
-AGENT_PROTOCOL_V2_TRANSPORT_MESSAGE_TYPE = "protocol.v2"
-AGENT_V1_MODEL_BY_MESSAGE_TYPE: dict[AgentV1MessageType, type[BaseModel]] = {
-    AgentV1MessageType.HELLO: CodexAgentHello,
-    AgentV1MessageType.HELLO_ACK: CodexAgentHelloAck,
-    AgentV1MessageType.HEARTBEAT: CodexAgentHeartbeat,
-    AgentV1MessageType.COMMAND: CodexAgentCommand,
-    AgentV1MessageType.COMMAND_ACK: CodexAgentCommandAck,
-    AgentV1MessageType.COMMAND_RESULT: CodexAgentCommandResult,
-    AgentV1MessageType.STATE_SNAPSHOT: CodexAgentStateSnapshot,
-    AgentV1MessageType.REALTIME_EVENT: CodexAgentRealtimeEvent,
-    AgentV1MessageType.APPROVAL_OPENED: CodexAgentApprovalOpened,
-}
-
-
-class AgentProtocolV1Decoded(BaseModel):
-    """v1 codec 输出的强类型消息。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    message_type: AgentV1MessageType
-    payload: AgentV1Payload
+AGENT_PROTOCOL_V2_TRANSPORT_MESSAGE_TYPE: Final = "protocol.v2"
 
 
 @dataclass(frozen=True, slots=True)
 class DecodedAgentProtocolMessage:
-    """协议协商后的 v1/v2 消息。"""
+    """已解码的 Agent v2 线协议消息。"""
 
     protocol_version: CodexConnectionProtocolVersion
-    v1: AgentProtocolV1Decoded | None = None
-    v2: AgentProtocolV2Envelope | None = None
-
-
-class AgentProtocolV1Codec:
-    """只负责旧 frame 与旧强类型 payload 的编码解码。"""
-
-    def decode(self, frame: CodexConnectionFrame) -> AgentProtocolV1Decoded:
-        """按 v1 message type 校验 payload。"""
-
-        try:
-            message_type = AgentV1MessageType(frame.message_type)
-        except ValueError as exc:
-            raise ValueError("Agent protocol v1消息类型不受支持。") from exc
-        model = AGENT_V1_MODEL_BY_MESSAGE_TYPE[message_type]
-        payload = cast(AgentV1Payload, model.model_validate(frame.payload))
-        return AgentProtocolV1Decoded(message_type=message_type, payload=payload)
-
-    def encode(
-        self, message_type: AgentV1MessageType, payload: AgentV1Payload
-    ) -> CodexConnectionFrame:
-        """编码旧版 frame。"""
-
-        return CodexConnectionFrame(
-            schema_version=CodexConnectionProtocolVersion.V1.value,
-            message_id=str(uuid4()),
-            message_type=message_type.value,
-            payload=cast(dict[str, JsonValue], payload.model_dump(mode="json")),
-        )
+    v2: AgentProtocolV2Envelope
 
 
 class AgentProtocolV2Codec:
-    """v2 envelope 编码解码；不接受 v1 裸 payload。"""
+    """v2 envelope 编码解码；拒绝已退役的旧线协议帧。"""
 
-    def __init__(self, *, bounded_content: bool = False) -> None:
+    def __init__(self, *, bounded_content: bool = False, contract_evaluation: bool = False) -> None:
+        self.contract_evaluation = contract_evaluation
         self.bounded_content = bounded_content
 
     def _validate_extension(self, frame: CodexConnectionFrame) -> None:
         detail = frame.payload.get("detail")
+        if isinstance(detail, dict):
+            kind = detail.get("kind")
+            if kind in {
+                "hello",
+                "hello_ack",
+                "bounded_hello",
+                "bounded_hello_ack",
+                "contract_hello",
+                "contract_hello_ack",
+            }:
+                if self.contract_evaluation != (kind in {"contract_hello", "contract_hello_ack"}):
+                    raise ValueError("契约握手与协商的子协议不符。")
+                if self.contract_evaluation and self.bounded_content != (
+                    detail.get("content_budgets") is not None
+                ):
+                    raise ValueError("正文预算与协商的子协议不符。")
         if not isinstance(detail, dict) or self.bounded_content:
             return
         nested = detail.get("detail")
@@ -309,34 +241,24 @@ class AgentProtocolV2Codec:
 
 
 class AgentProtocolCodecRegistry:
-    """只根据 transport schema version 选择独立 codec。"""
+    """只接受并编码 Agent protocol v2 线帧。"""
 
-    def __init__(self, *, bounded_content: bool = False) -> None:
-        self._v1 = AgentProtocolV1Codec()
-        self._v2 = AgentProtocolV2Codec(bounded_content=bounded_content)
+    def __init__(self, *, bounded_content: bool = False, contract_evaluation: bool = False) -> None:
+        self.contract_evaluation = contract_evaluation
+        self._v2 = AgentProtocolV2Codec(
+            bounded_content=bounded_content, contract_evaluation=contract_evaluation
+        )
 
     def decode(self, frame: CodexConnectionFrame) -> DecodedAgentProtocolMessage:
-        """解码一帧，不让 route/use case 检查 JSON 字段。"""
+        """解码一帧 v2 消息，拒绝任何非 v2 协议版本。"""
 
         version = CodexConnectionProtocolVersion(frame.schema_version)
-        if version == CodexConnectionProtocolVersion.V1:
-            return DecodedAgentProtocolMessage(
-                protocol_version=version,
-                v1=self._v1.decode(frame),
-            )
+        if version is not CodexConnectionProtocolVersion.V2:
+            raise ValueError("Agent protocol v1线协议已退役，仅支持v2。")
         return DecodedAgentProtocolMessage(
             protocol_version=version,
             v2=self._v2.decode(frame),
         )
-
-    def encode_v1(
-        self,
-        message_type: AgentV1MessageType,
-        payload: AgentV1Payload,
-    ) -> CodexConnectionFrame:
-        """通过独立 v1 codec 编码旧协议消息。"""
-
-        return self._v1.encode(message_type, payload)
 
     def encode_v2(
         self,
@@ -364,10 +286,10 @@ class AgentProtocolCodecRegistry:
 
 
 class AgentCommandV2Mapper:
-    """旧控制面 command 迁移为 v2 强类型 command detail。"""
+    """内部规范命令 CodexAgentCommand 与 v2 强类型 command detail 的边界转换器。"""
 
     def from_v1_command(self, command: CodexAgentCommand) -> AgentCommandV2Detail:
-        """集中读取旧 params；其他业务层不得判断这些字段。"""
+        """集中把内部规范命令映射为 v2 线协议 detail。"""
 
         detail = self._build_detail(command)
         return AgentCommandV2Detail(
@@ -387,7 +309,7 @@ class AgentCommandV2Mapper:
         host_id: UUID,
         command: AgentCommandV2Detail,
     ) -> CodexAgentCommand:
-        """仅在 Agent mapper 边界把 v2 typed detail 转为现有执行器输入。"""
+        """仅在 Agent mapper 边界把 v2 typed detail 转为内部规范执行器命令。"""
 
         command_type, params = self._to_v1_request(command.detail)
         sandbox_mode = None
@@ -415,32 +337,27 @@ class AgentCommandV2Mapper:
             approval_policy=approval_policy,
         )
 
+    @staticmethod
+    def command_type(detail: AgentCommandDetail) -> str:
+        """Return the product command identity used for both authorization and dispatch."""
+        if isinstance(detail, AgentApprovalReplyCommandDetail):
+            return APPROVAL_DECISION_COMMAND_TYPE
+        return detail.kind
+
     def _to_v1_request(
         self,
-        detail: (
-            AgentThreadListCommandDetail
-            | AgentThreadReadCommandDetail
-            | AgentThreadStartCommandDetail
-            | AgentThreadResumeCommandDetail
-            | AgentThreadNameSetCommandDetail
-            | AgentThreadArchiveCommandDetail
-            | AgentThreadUnarchiveCommandDetail
-            | AgentThreadCompactCommandDetail
-            | AgentTurnStartCommandDetail
-            | AgentTurnSteerCommandDetail
-            | AgentTurnInterruptCommandDetail
-            | AgentApprovalReplyCommandDetail
-        ),
+        detail: AgentCommandDetail,
     ) -> tuple[str, dict[str, JsonValue]]:
+        command_type = self.command_type(detail)
         if isinstance(detail, AgentContentReadCommandDetail):
-            return detail.kind, {"request": detail.request.model_dump(mode="json")}
+            return command_type, {"request": detail.request.model_dump(mode="json")}
         if isinstance(detail, AgentWorkspaceSettingsCommandDetail):
-            return detail.kind, {
+            return command_type, {
                 "workspace_key": detail.workspace_key,
                 "settings": detail.settings.model_dump(mode="json"),
             }
         if isinstance(detail, AgentApprovalReplyCommandDetail):
-            return APPROVAL_DECISION_COMMAND_TYPE, {
+            return command_type, {
                 APPROVAL_ID_PARAM: str(detail.approval_id),
                 DECISION_PARAM: detail.decision,
                 APPROVAL_VERSION_PARAM: detail.approval_version,
@@ -525,13 +442,15 @@ class AgentCommandV2Mapper:
                 params[CLIENT_USER_MESSAGE_ID_PARAM] = str(detail.client_operation_id)
         elif isinstance(detail, AgentTurnInterruptCommandDetail):
             params.update({THREAD_ID_PARAM: detail.thread_id, TURN_ID_PARAM: detail.turn_id})
-        return detail.kind, params
+        return command_type, params
 
     def _build_detail(
         self,
         command: CodexAgentCommand,
     ) -> (
-        AgentThreadListCommandDetail
+        AgentContentReadCommandDetail
+        | AgentWorkspaceSettingsCommandDetail
+        | AgentThreadListCommandDetail
         | AgentThreadReadCommandDetail
         | AgentThreadStartCommandDetail
         | AgentThreadResumeCommandDetail
@@ -608,7 +527,7 @@ class AgentCommandV2Mapper:
                     params,
                     MODEL_PARAM,
                 )
-            if WORKTREE_POLICY_PARAM in params:
+            if WORKTREE_POLICY_DETAIL_FIELD in params:
                 start_detail_values[WORKTREE_POLICY_DETAIL_FIELD] = params[WORKTREE_POLICY_PARAM]
             return AgentThreadStartCommandDetail.model_validate(start_detail_values)
         if command.command_type == THREAD_RESUME_COMMAND_TYPE:

@@ -163,7 +163,10 @@ class StreamExecutionOrchestrator(Generic[T_StreamCommand, T_StreamDetail]):
                     if isinstance(queue_item, StreamProducerTerminal):
                         if queue_item.exception is not None:
                             span.record_exception(queue_item.exception)
-                            slow_consumer = isinstance(queue_item.exception, TimeoutError)
+                            slow_consumer = (
+                                isinstance(queue_item.exception, TimeoutError)
+                                and str(queue_item.exception) == STREAM_SLOW_CONSUMER_MESSAGE
+                            )
                             fault = self._build_fault_event(
                                 stream_id=stream_id,
                                 sequence=sequence,
@@ -364,38 +367,43 @@ class StreamExecutionOrchestrator(Generic[T_StreamCommand, T_StreamDetail]):
     ) -> None:
         """生产业务事件并写入有界队列。"""
 
-        iterator = source.open(command=command, context=context)
         terminal = StreamProducerTerminal(exception=None)
         try:
-            async for detail in iterator:
-                try:
+            iterator = source.open(command=command, context=context)
+            try:
+                async for detail in iterator:
                     self._record_queue_saturation(queue=queue, context=context)
-                    await asyncio.wait_for(
-                        queue.put(detail),
-                        timeout=self._policy.send_timeout_seconds,
-                    )
-                except TimeoutError as exc:
-                    self._record_queue_saturation(queue=queue, context=context)
-                    terminal = StreamProducerTerminal(
-                        exception=TimeoutError(STREAM_SLOW_CONSUMER_MESSAGE)
-                    )
-                    raise exc
-        except asyncio.CancelledError:
-            raise
+                    try:
+                        await asyncio.wait_for(
+                            queue.put(detail),
+                            timeout=self._policy.send_timeout_seconds,
+                        )
+                    except TimeoutError as exc:
+                        self._record_queue_saturation(queue=queue, context=context)
+                        raise TimeoutError(STREAM_SLOW_CONSUMER_MESSAGE) from exc
+            finally:
+                await iterator.aclose()
         except Exception as exc:
             terminal = StreamProducerTerminal(exception=exc)
-        finally:
-            await iterator.aclose()
-            current_task = asyncio.current_task()
-            if current_task is None or not current_task.cancelling():
-                try:
-                    queue.put_nowait(terminal)
-                except asyncio.QueueFull:
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                    queue.put_nowait(terminal)
+
+        current_task = asyncio.current_task()
+        if current_task is not None and current_task.cancelling():
+            return
+        if terminal.exception is None:
+            try:
+                await asyncio.wait_for(
+                    queue.put(terminal),
+                    timeout=self._policy.send_timeout_seconds,
+                )
+                return
+            except TimeoutError:
+                terminal = StreamProducerTerminal(
+                    exception=TimeoutError(STREAM_SLOW_CONSUMER_MESSAGE)
+                )
+        # Only faults may displace a frame. Do not suspend between making room and waking readers.
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(terminal)
 
     def _build_event(
         self,

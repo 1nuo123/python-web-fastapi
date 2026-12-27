@@ -6,7 +6,7 @@ import time
 
 
 async def run_capacity_scenarios(channel, browser, *, path, thread_id, report, authenticate):
-    client = channel._supervisor.handle.client
+    client = channel.app_server_coordinator.supervisor.handle.client
     original = client.request
     metadata = await original(
         "thread/read", {"threadId": thread_id, "includeTurns": False}, timeout_seconds=15

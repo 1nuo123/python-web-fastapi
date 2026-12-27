@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     ApiDocumentationDetail,
     ArchitectureDocumentationDetail,
     BenchmarkPromotion,
@@ -30,16 +30,16 @@ from src.core.phase_evidence_contract import (
     TruthSource,
     TruthValidationStatus,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestLayer as EvidenceTestLayer,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestRunHeader as EvidenceRunHeader,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestRunRecord as EvidenceRunRecord,
 )
-from src.core.phase_evidence_contract import (
+from scripts.evidence.phase_evidence_contract import (
     TestRunStatus as EvidenceRunStatus,
 )
 
@@ -401,7 +401,7 @@ class TestPhaseEvidenceContract:
         """构建旧版复现、定向和影响面证据集合。"""
 
         return RegressionEvidenceSet(
-            source_path=Path("src/core/phase_evidence_contract.py"),
+            source_path=Path("scripts/evidence/phase_evidence_contract.py"),
             source_line=1,
             trigger_condition="生成阶段证据。",
             affected_scope="阶段证据主流程。",

@@ -11,22 +11,14 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Request, WebSocket, WebSocketDisconnect
 from starlette.responses import Response
 
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
+from src.application.codex.codex_protocol_mapper import CodexProductEvent
 from src.core.codex_contract.agent_connection_contract import (
     AGENT_CONNECTION_REJECTION_HEADER,
     AGENT_CONNECTION_TICKET_EXPIRED,
     AgentConnectionTicketExpired,
 )
 from src.core.codex_contract.agent_device_auth_contract import AgentDevicePrincipal
-from src.core.codex_contract.agent_enrollment_contract import (
-    CodexAgentCredentialResponse,
-    CodexAgentEnrollRequest,
-)
 from src.core.codex_contract.agent_protocol_contract import (
     CodexAgentApprovalOpened,
     CodexAgentCommandAck,
@@ -36,18 +28,19 @@ from src.core.codex_contract.agent_protocol_contract import (
     CodexAgentRealtimeEvent,
     CodexAgentStateSnapshot,
 )
+from src.core.codex_contract.app_server_used_contract import CodexCommandAuthorization
 from src.core.codex_contract.connection_session_contract import (
     CODEX_BOUNDED_CONTENT_SUBPROTOCOL,
+    CODEX_BOUNDED_CONTRACT_SUBPROTOCOL,
+    CODEX_CONTRACT_EVALUATION_SUBPROTOCOL,
     CODEX_HISTORY_WINDOW_SUBPROTOCOL,
     CODEX_LEASE_CONTINUITY_SUBPROTOCOL,
     CodexConnectionShutdown,
     CodexConnectionTransportClosed,
     CodexConnectionTransportPort,
 )
-from src.core.exception_contract.http_fault_contract import HttpFaultException
+from src.core.codex_contract.realtime_event_contract import CodexRealtimeEventType
 from src.core.http_contract.web_bundle_contract import ApplicationModuleName, WebBundle
-from src.domain.codex.codex_compatibility_policy import CodexCompatibilityResult
-from src.domain.codex.codex_error_code import CodexErrorCode
 from src.domain.codex.host_status import CodexHostStatus
 from src.infrastructure.codex.agent_device_authentication import (
     AgentDeviceAuthenticationError,
@@ -65,6 +58,7 @@ from src.infrastructure.codex.codex_agent_gateway import (
     AgentSnapshotObserver,
     CodexAgentGatewayHandler,
 )
+from src.infrastructure.codex.codex_authority_snapshot import load_connected_snapshot
 from src.infrastructure.codex.codex_connection_session import (
     CodexConnectionSessionPolicy,
     CodexDuplexConnectionSession,
@@ -120,85 +114,6 @@ class CodexAgentConnectRouteCatalog:
             "/internal/codex-agents/connect",
             self.connect,
         )
-        self.router.add_api_route(
-            "/internal/codex-agents/enroll",
-            self.enroll,
-            methods=["POST"],
-            response_model=CodexAgentCredentialResponse,
-        )
-        self.router.add_api_route(
-            "/internal/codex-agents/rotate-credential",
-            self.rotate_credential,
-            methods=["POST"],
-            response_model=CodexAgentCredentialResponse,
-        )
-
-    async def enroll(
-        self,
-        request: Request,
-        body: CodexAgentEnrollRequest,
-    ) -> CodexAgentCredentialResponse:
-        """用一次性配对码兑换设备凭据；响应中的 token 只出现一次。"""
-
-        runtime = self._read_runtime(request)
-        if not runtime.settings.allow_legacy_agent_bearer:
-            raise HttpFaultException(
-                status_code=410,
-                error_code=CodexErrorCode.STATE_CONFLICT,
-                message="旧版Agent bearer注册已经停用。",
-            )
-        try:
-            credential_id, token = await asyncio.to_thread(
-                runtime.pairing_service.enroll,
-                pairing_code=body.pairing_code,
-                host_id=body.host_id,
-            )
-        except ValueError as exc:
-            raise HttpFaultException(
-                status_code=409,
-                error_code=CodexErrorCode.STATE_CONFLICT,
-                message="Codex配对码无效、已使用或已过期。",
-            ) from exc
-        return CodexAgentCredentialResponse(
-            credential_id=credential_id,
-            device_token=token,
-        )
-
-    async def rotate_credential(self, request: Request) -> CodexAgentCredentialResponse:
-        """只接受独立 CodexAgent scheme 的设备凭据轮换。"""
-
-        runtime = self._read_runtime(request)
-        if not runtime.settings.allow_legacy_agent_bearer:
-            raise HttpFaultException(
-                status_code=410,
-                error_code=CodexErrorCode.STATE_CONFLICT,
-                message="旧版Agent bearer轮换已经停用。",
-            )
-        try:
-            principal = await asyncio.to_thread(
-                runtime.authentication_guard.authenticate_http,
-                request.headers,
-            )
-            credential_id, token = await asyncio.to_thread(
-                runtime.pairing_service.rotate,
-                principal,
-            )
-        except AgentDeviceAuthenticationError as exc:
-            raise HttpFaultException(
-                status_code=401,
-                error_code=CodexErrorCode.RESOURCE_NOT_FOUND,
-                message="Agent设备凭据无效。",
-            ) from exc
-        except ValueError as exc:
-            raise HttpFaultException(
-                status_code=409,
-                error_code=CodexErrorCode.STATE_CONFLICT,
-                message="Agent设备凭据无法轮换。",
-            ) from exc
-        return CodexAgentCredentialResponse(
-            credential_id=credential_id,
-            device_token=token,
-        )
 
     async def connect(
         self,
@@ -209,18 +124,12 @@ class CodexAgentConnectRouteCatalog:
 
         runtime = self._read_runtime(websocket)
         try:
-            if ticket is not None:
-                principal = await runtime.consume_agent_connection_ticket.execute(
-                    ticket=ticket,
-                    client_ip=(websocket.client.host if websocket.client is not None else None),
-                )
-            elif runtime.settings.allow_legacy_agent_bearer:
-                principal = await asyncio.to_thread(
-                    runtime.authentication_guard.authenticate_websocket,
-                    websocket.headers,
-                )
-            else:
+            if ticket is None:
                 raise AgentDeviceAuthenticationError("缺少Agent一次性连接票据。")
+            principal = await runtime.consume_agent_connection_ticket.execute(
+                ticket=ticket,
+                client_ip=(websocket.client.host if websocket.client is not None else None),
+            )
         except AgentConnectionTicketExpired:
             if "websocket.http.response" in websocket.scope.get("extensions", {}):
                 await websocket.send_denial_response(
@@ -260,7 +169,30 @@ class CodexAgentConnectRouteCatalog:
         if bounded_content:
             selected = CODEX_BOUNDED_CONTENT_SUBPROTOCOL
             history_windows = True
+        offered = websocket.scope.get("subprotocols", [])
+        contract_evaluation = False
+        if runtime.settings.agent_lease_continuity_enabled:
+            if bounded_content and CODEX_BOUNDED_CONTRACT_SUBPROTOCOL in offered:
+                selected = CODEX_BOUNDED_CONTRACT_SUBPROTOCOL
+                contract_evaluation = True
+            elif CODEX_CONTRACT_EVALUATION_SUBPROTOCOL in offered:
+                selected = CODEX_CONTRACT_EVALUATION_SUBPROTOCOL
+                bounded_content = False
+                contract_evaluation = True
         await websocket.accept(subprotocol=selected)
+
+        def load_scopes() -> frozenset[str]:
+            resources = websocket.app.state.container.resource_mount
+            unit = resources.create_unit_of_work()
+            try:
+                repository = resources.create_auth_identity_repository(unit.get_session())
+                account = repository.get_authorization_snapshot_by_subject_id(
+                    principal.owner_subject_id
+                )
+                return frozenset(account.scopes) if account and account.is_active else frozenset()
+            finally:
+                unit.dispose()
+
         shutdown_event = CodexConnectionShutdown()
         handler = CodexAgentGatewayHandler(
             principal=principal,
@@ -275,6 +207,9 @@ class CodexAgentConnectRouteCatalog:
             connection_registry=runtime.connection_registry,
             actor_registry=runtime.actor_registry,
             compatibility_policy=runtime.compatibility_policy,
+            policy_provider=lambda: runtime.settings,
+            scope_provider=load_scopes,
+            contract_evaluation=contract_evaluation,
             heartbeat_seconds=runtime.settings.agent_heartbeat_seconds,
             revocation_generation=revocation_generation,
             event_cursor_store=runtime.event_cursor_store,
@@ -347,6 +282,7 @@ class CodexAgentConnectRouteCatalog:
                 ended.close_code,
             )
         finally:
+            closed_epoch = handler.lease.epoch if handler.lease is not None else None
             for task in (hello_watchdog, session_task, business_task):
                 task.cancel()
             await asyncio.gather(
@@ -356,6 +292,12 @@ class CodexAgentConnectRouteCatalog:
                 await asyncio.wait_for(handler.close(), timeout=15)
             except Exception:
                 logging.getLogger(__name__).exception("Agent连接收尾失败。")
+            finally:
+                if closed_epoch is not None:
+                    await runtime.event_buffer.mark_disconnected(
+                        UUID(principal.host_id),
+                        connection_epoch=closed_epoch,
+                    )
 
     async def _stop_if_hello_missing(
         self,
@@ -386,6 +328,12 @@ class CodexAgentConnectRouteCatalog:
             hello: CodexAgentHello,
             principal: AgentDevicePrincipal,
         ) -> None:
+            lease = await runtime.connection_registry.read(hello.host_id)
+            if lease is not None:
+                await runtime.event_buffer.mark_connected(
+                    hello.host_id,
+                    connection_epoch=lease.epoch,
+                )
             await asyncio.to_thread(
                 runtime.state_synchronizer.accept_hello,
                 hello,
@@ -536,6 +484,7 @@ class CodexAgentConnectRouteCatalog:
             principal: AgentDevicePrincipal,
             connection_started_at: datetime,
         ) -> None:
+            del connection_started_at
             observed_until = datetime.now(UTC)
             if await runtime.connection_registry.read(host_id) is not None:
                 return
@@ -565,13 +514,26 @@ class CodexAgentConnectRouteCatalog:
         async def observe(
             host_id: UUID,
             principal: AgentDevicePrincipal,
-            compatibility: CodexCompatibilityResult,
+            compatibility: CodexCommandAuthorization,
         ) -> None:
             await asyncio.to_thread(
                 runtime.state_synchronizer.accept_compatibility,
                 host_id,
                 principal,
                 compatibility,
+            )
+            hosts, _ = await load_connected_snapshot(runtime, principal.owner_subject_id)
+            await runtime.browser_event_hub.publish(
+                principal.owner_subject_id,
+                CodexProductEvent(
+                    event_type=CodexRealtimeEventType.HOST_SNAPSHOT,
+                    host_id=host_id,
+                    workspace_id=None,
+                    thread_id=None,
+                    turn_id=None,
+                    item_id=None,
+                    payload={"hosts": hosts},
+                ),
             )
 
         return observe
@@ -582,12 +544,8 @@ class CodexAgentGatewayBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.CODEX_AGENT_GATEWAY.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=CodexAgentConnectRouteCatalog().router,
-            ),
+    def provide(self) -> WebBundle:
+        return WebBundle(
+            module_name=self.module_name,
+            router=CodexAgentConnectRouteCatalog().router,
         )

@@ -153,6 +153,7 @@ class CodexActiveHostService:
     async def _save(
         self, owner: str, current: CodexActiveHostState, next_state: CodexActiveHostState
     ) -> CodexActiveHostState | None:
+        record: AtomicStateRecord | None
         if current.version == 0:
             record = AtomicStateRecord(
                 key=self._key(owner), value=next_state.model_dump_json(), version=1

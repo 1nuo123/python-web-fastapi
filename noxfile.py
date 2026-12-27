@@ -341,7 +341,7 @@ class NoxEvidenceRun:
         arguments = [
             PROJECT_PYTHON_EXECUTABLE,
             "-m",
-            "src.cli.record_phase_test_run",
+            "scripts.evidence.record_phase_test_run",
             "--run-id",
             self._run_id,
             "--kind",

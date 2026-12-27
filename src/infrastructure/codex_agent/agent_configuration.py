@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import ssl
 import tomllib
 from collections.abc import Mapping
@@ -13,10 +14,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from src.core.codex_contract.agent_release_manifest_contract import (
-    AGENT_RELEASE_MANIFEST_TARGET_PATH,
+from src.core.artifact_release_contract.runtime_contract import (
+    AgentReleaseBootstrapSettings as AgentReleaseBootstrapSettings,
 )
 from src.core.codex_contract.agent_content_contract import AgentContentBudgets
+from src.core.codex_contract.agent_release_manifest_contract import (
+    AgentReleaseChannel,
+    parse_agent_release_version,
+)
 from src.core.codex_contract.connection_session_contract import (
     CodexConnectionProtocolVersion,
 )
@@ -203,86 +208,40 @@ def _resolve_local_authority(value: str) -> tuple[str, int]:
     return hostname, port or 80
 
 
-class AgentProtocolSettings(BaseModel):
+class _AgentCliPolicy(BaseModel):
+    minimum_codex_version: str = "0.177.3"
+    blocked_codex_versions: tuple[str, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_archive_settings(cls, data: object) -> object:
+        if isinstance(data, dict) and data.keys() & {
+            "expected_codex_version",
+            "app_server_schema_digest",
+        }:
+            logging.getLogger(__name__).debug("忽略旧版 CLI 精确档案配置。")
+            return {
+                k: v
+                for k, v in data.items()
+                if k not in {"expected_codex_version", "app_server_schema_digest"}
+            }
+        return data
+
+    @model_validator(mode="after")
+    def validate_versions(self) -> _AgentCliPolicy:
+        for version in (self.minimum_codex_version, *self.blocked_codex_versions):
+            parse_agent_release_version(version)
+        return self
+
+
+class AgentProtocolSettings(_AgentCliPolicy):
     """Agent 与控制面/App Server 的版本边界。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     agent_schema_version: CodexConnectionProtocolVersion
     agent_version: str = Field(default="0.1.0", min_length=1, max_length=64)
-    expected_codex_version: str = Field(min_length=1, max_length=64)
-    app_server_schema_digest: str = Field(min_length=64, max_length=128)
     allow_experimental_api: bool = True
-
-
-class AgentReleaseBootstrapSettings(BaseModel):
-    """安装包内公开的可信更新入口与本地边界。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    enabled: bool = True
-    manifest_target_path: Literal["codex-agent-release.json"] = AGENT_RELEASE_MANIFEST_TARGET_PATH
-    repository_url: str = Field(min_length=1, max_length=2_048)
-    repository_host_allowlist: tuple[str, ...] = Field(min_length=1)
-    authenticode_signer_sha256_allowlist: tuple[str, ...] = Field(min_length=1)
-    trusted_root_file_name: str = Field(min_length=1, max_length=128)
-    max_download_bytes: int = Field(gt=0)
-    request_timeout_seconds: int = Field(gt=0, le=600)
-    retained_versions: int = Field(ge=1, le=20)
-    health_timeout_seconds: int = Field(gt=0, le=600)
-    rollback_budget: int = Field(ge=1, le=10)
-    minimum_security_version: str = Field(min_length=1, max_length=64)
-
-    @field_validator("repository_url")
-    @classmethod
-    def validate_https_url(cls, value: str) -> str:
-        """更新入口必须使用 HTTPS。"""
-
-        return validate_public_endpoint_url(value, expected_scheme="https")
-
-    @field_validator("repository_host_allowlist")
-    @classmethod
-    def validate_repository_hosts(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        """Allow only normalized host names in the update allowlist."""
-
-        normalized = tuple(value.rstrip(".").lower() for value in values)
-        if any(not value or "://" in value or "/" in value or "@" in value for value in normalized):
-            raise ValueError("发布仓库allowlist只允许规范化主机名。")
-        return normalized
-
-    @field_validator("authenticode_signer_sha256_allowlist")
-    @classmethod
-    def validate_signer_allowlist(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        """Pin Authenticode signing certificates by SHA-256 fingerprint."""
-
-        normalized = tuple(value.lower() for value in values)
-        if any(
-            len(value) != SHA256_HEX_LENGTH
-            or any(character not in "0123456789abcdef" for character in value)
-            for value in normalized
-        ):
-            raise ValueError("Authenticode签名证书指纹必须是SHA-256十六进制。")
-        return normalized
-
-    @field_validator("trusted_root_file_name")
-    @classmethod
-    def validate_trusted_root_file_name(cls, value: str) -> str:
-        """可信根必须是安装目录中的单一文件名。"""
-
-        if Path(value).name != value:
-            raise ValueError("TUF可信根只允许使用安装目录文件名。")
-        return value
-
-    @model_validator(mode="after")
-    def validate_repository_boundary(self) -> AgentReleaseBootstrapSettings:
-        """Keep the repository on the explicit trusted host allowlist."""
-
-        repository_host = urlsplit(self.repository_url).hostname
-        if repository_host is None:
-            raise ValueError("自动更新发布地址必须包含有效主机名。")
-        if repository_host.rstrip(".").lower() not in self.repository_host_allowlist:
-            raise ValueError("制品仓库主机必须存在于allowlist中。")
-        return self
 
 
 class AgentBootstrapConnectionSettings(BaseModel):
@@ -466,7 +425,7 @@ class AgentLocalBootstrapConnectionSettings(BaseModel):
         )
 
 
-class AgentBootstrapSettings(BaseModel):
+class AgentBootstrapSettings(_AgentCliPolicy):
     """安装包写入的首次连接公开配置。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -479,8 +438,6 @@ class AgentBootstrapSettings(BaseModel):
         | None
     ) = None
     agent_version: str = Field(min_length=1, max_length=64)
-    expected_codex_version: str = Field(min_length=1, max_length=64)
-    app_server_schema_digest: str = Field(min_length=64, max_length=128)
     default_workspace_key: str = Field(default="default", min_length=1, max_length=128)
     default_workspace_name: str = Field(default="默认工作区", min_length=1, max_length=128)
     release: AgentReleaseBootstrapSettings | None = None
@@ -489,6 +446,15 @@ class AgentBootstrapSettings(BaseModel):
     def validate_deployment_state(self) -> AgentBootstrapSettings:
         """未配置包不得暗含入口或开启自动更新。"""
 
+        if self.release is not None:
+            if (self.deployment_state == "development") != (
+                self.release.channel == AgentReleaseChannel.DEVELOPMENT
+            ):
+                raise ValueError("安装配置与发布渠道不匹配。")
+            if parse_agent_release_version(
+                self.release.minimum_security_version
+            ) > parse_agent_release_version(self.agent_version):
+                raise ValueError("安装版本低于最低安全版本。")
         if self.deployment_state == "configured":
             if not isinstance(self.connection, AgentBootstrapConnectionSettings):
                 raise ValueError("已配置Agent安装包必须包含正式控制面入口。")
@@ -496,7 +462,7 @@ class AgentBootstrapSettings(BaseModel):
         if self.deployment_state == "development":
             if not isinstance(self.connection, AgentDevelopmentBootstrapConnectionSettings):
                 raise ValueError("开发Agent安装包必须包含受控开发TLS入口。")
-            if self.release is not None:
+            if self.release is not None and self.release.enabled:
                 raise ValueError("开发Agent安装包不得启用自动更新。")
             return self
         if self.deployment_state == "local":

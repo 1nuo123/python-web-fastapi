@@ -16,8 +16,8 @@ from typing import Any, Final, Protocol
 
 import psutil
 
+from src.core.codex_contract.agent_release_manifest_contract import AGENT_EXECUTABLE_FILE_NAME
 from src.infrastructure.codex_agent.agent_deployment_profile import AgentDeploymentProfile
-from src.infrastructure.codex_agent.agent_executable_selector import AGENT_EXECUTABLE_FILE_NAME
 from src.infrastructure.process.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
     WindowsSubprocessLogCategory,
@@ -176,7 +176,7 @@ class WindowsSchedulerTaskBackend:
                 pythoncom.CoUninitialize()
         except pythoncom.com_error as exc:
             raise WindowsAgentTaskError(
-                f"Agent 计划任务操作失败（0x{exc.hresult & 0xFFFFFFFF:08X}），请检查安装状态。"
+                f"Agent 计划任务操作失败（0x{int(exc.args[0]) & 0xFFFFFFFF:08X}），请检查安装状态。"
             ) from exc
 
     def read_status(self, task_name: str) -> WindowsAgentTaskStatus:

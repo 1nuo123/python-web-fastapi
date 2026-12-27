@@ -6,8 +6,8 @@ import jwt
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.codex_contract.agent_content_contract import (
-    ContentField,
     ContentErrorCode,
+    ContentField,
     ContentReadError,
     ReadableContentDescriptor,
 )

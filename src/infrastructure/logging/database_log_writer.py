@@ -71,14 +71,10 @@ class DatabaseLogWriter:
         finally:
             unit_of_work.dispose()
 
-    def _build_record(self, event: LogEventEnvelope) -> AppLogRecordOrmModel:
+    @staticmethod
+    def build_orm_record(event: LogEventEnvelope) -> AppLogRecordOrmModel:
         """
-        构建日志 ORM 记录。
-
-        :param event: 日志事件信封。
-        :type event: LogEventEnvelope
-        :returns: ORM 记录对象。
-        :rtype: AppLogRecordOrmModel
+        将统一日志事件信封转换为可持久化的 ORM 记录对象。
         """
 
         detail_mapping = event.detail.model_dump(mode="json")
@@ -96,6 +92,18 @@ class DatabaseLogWriter:
             source_component=event.header.source_component,
             detail_json=detail_mapping,
         )
+
+    def _build_record(self, event: LogEventEnvelope) -> AppLogRecordOrmModel:
+        """
+        构建日志 ORM 记录。
+
+        :param event: 日志事件信封。
+        :type event: LogEventEnvelope
+        :returns: ORM 记录对象。
+        :rtype: AppLogRecordOrmModel
+        """
+
+        return self.build_orm_record(event)
 
     def _fallback_stdout(
         self,

@@ -83,9 +83,9 @@ async def read_thread_history_window(
             timeout_seconds=remaining,
             operation_id=operation_id,
         )
-        if not isinstance(page, Mapping) or not isinstance(page.get("data"), list):
+        data = page.get("data") if isinstance(page, Mapping) else None
+        if not isinstance(page, Mapping) or not isinstance(data, list):
             raise ValueError("历史分页响应缺少data。")
-        data = page["data"]
         if len(data) > 1:
             raise ValueError("上游没有遵守历史分页容量。")
         digest = hashlib.sha256(
@@ -113,7 +113,7 @@ async def read_thread_history_window(
             )
             if local is not None:
                 digest = local.revision
-                candidates = [item.model_dump(mode="json") for item in local.items]
+                candidates: list[JsonValue] = [item.model_dump(mode="json") for item in local.items]
                 total = local.total_items
             else:
                 items = cast(list[JsonValue], turn["items"])

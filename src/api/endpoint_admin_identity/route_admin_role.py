@@ -58,12 +58,8 @@ from src.application.ports.admin_identity_port import (
     ADMIN_IDENTITY_QUERY_OFFSET_MINIMUM,
     AdminRoleListQuery,
 )
-from src.core.auth_contract.authenticated_principal_contract import (
-    AuthenticatedPrincipal,
-)
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
 from src.domain.auth.admin_route_authorization_policy import (
-    ADMIN_IDENTITY_ROLE_MANAGE_AUTHORIZATION_REQUIREMENT,
     PROTECTED_ADMIN_SCOPE_REGISTRY,
 )
 
@@ -96,7 +92,7 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
 
         page = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_list_admin_roles_usecase(request).execute,
+            callable_object=self._accessor.read_admin_role_service(request).list_roles,
             query=AdminRoleListQuery(
                 keyword=keyword,
                 page_size=page_size,
@@ -136,7 +132,7 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
 
         page = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_list_admin_roles_usecase(request).execute,
+            callable_object=self._accessor.read_admin_role_service(request).list_roles,
             query=AdminRoleListQuery(
                 keyword=keyword,
                 page_size=page_size,
@@ -163,7 +159,7 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
 
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_get_admin_role_usecase(request).execute,
+            callable_object=self._accessor.read_admin_role_service(request).get_role,
             role_key=role_key,
         )
         return self._build_response(
@@ -183,28 +179,28 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
         创建管理员角色。
         """
 
-        principal = self._read_role_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminRoleCreateRequest)
         grant_confirmed = self._role_create_requires_grant_confirmation(detail.scope_codes)
         if grant_confirmed:
             self._assert_grant_confirmation(detail.confirmation)
             principal = self._read_grant_admin_principal(request)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.ROLE_CREATE,
+            target_kind=ADMIN_IDENTITY_TARGET_ROLE,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_create_admin_role_usecase(request).execute,
+            callable_object=self._accessor.read_admin_role_service(request).create_role,
             command=AdminRoleCreateCommand(
                 role_key=detail.role_key,
                 role_name=detail.role_name,
                 scope_codes=detail.scope_codes,
                 grant_confirmed=grant_confirmed,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.ROLE_CREATE,
-            target_kind=ADMIN_IDENTITY_TARGET_ROLE,
-            target_id=detail.role_key,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -224,22 +220,22 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
         更新管理员角色。
         """
 
-        principal = self._read_role_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminRoleUpdateRequest)
-        snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
-            execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_update_admin_role_usecase(request).execute,
-            command=AdminRoleUpdateCommand(
-                role_key=role_key,
-                role_name=detail.role_name,
-            ),
-        )
-        self._record_identity_change(
+        audit_context = self._build_audit_context(
             request=request,
             principal=principal,
             operation_name=AdminIdentityOperationName.ROLE_UPDATE,
             target_kind=ADMIN_IDENTITY_TARGET_ROLE,
-            target_id=role_key,
+        )
+        snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
+            execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
+            callable_object=self._accessor.read_admin_role_service(request).update_role,
+            command=AdminRoleUpdateCommand(
+                role_key=role_key,
+                role_name=detail.role_name,
+            ),
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -259,24 +255,24 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
         替换管理员角色 scope。
         """
 
-        principal = self._read_grant_admin_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminRoleScopeReplaceRequest)
         self._assert_grant_confirmation(detail.confirmation)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.ROLE_SCOPE_REPLACE,
+            target_kind=ADMIN_IDENTITY_TARGET_ROLE,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_replace_admin_role_scopes_usecase(request).execute,
+            callable_object=self._accessor.read_admin_role_service(request).replace_scopes,
             command=AdminRoleScopeReplaceCommand(
                 actor_subject_id=principal.subject_id,
                 role_key=role_key,
                 scope_codes=detail.scope_codes,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.ROLE_SCOPE_REPLACE,
-            target_kind=ADMIN_IDENTITY_TARGET_ROLE,
-            target_id=role_key,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -295,21 +291,21 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
         删除管理员角色。
         """
 
-        principal = self._read_role_manage_principal(request)
-        result = await self._accessor.read_request_execution_bridge(request).run_sync(
-            execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_delete_admin_role_usecase(request).execute,
-            command=AdminRoleDeleteCommand(
-                actor_subject_id=principal.subject_id,
-                role_key=role_key,
-            ),
-        )
-        self._record_identity_change(
+        principal = self._accessor.read_authenticated_principal(request)
+        audit_context = self._build_audit_context(
             request=request,
             principal=principal,
             operation_name=AdminIdentityOperationName.ROLE_DELETE,
             target_kind=ADMIN_IDENTITY_TARGET_ROLE,
-            target_id=role_key,
+        )
+        result = await self._accessor.read_request_execution_bridge(request).run_sync(
+            execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
+            callable_object=self._accessor.read_admin_role_service(request).delete_role,
+            command=AdminRoleDeleteCommand(
+                actor_subject_id=principal.subject_id,
+                role_key=role_key,
+            ),
+            audit_context=audit_context,
         )
         detail = AdminIdentityDeleteResultPayload.from_result(
             kind=ADMIN_ROLE_DELETE_RESULT_KIND,
@@ -388,17 +384,4 @@ class AdminRoleRouteCatalog(AdminIdentityRouteSupport):
 
         return any(
             PROTECTED_ADMIN_SCOPE_REGISTRY.contains(scope_code) for scope_code in scope_codes
-        )
-
-    def _read_role_manage_principal(
-        self,
-        request: Request,
-    ) -> AuthenticatedPrincipal:
-        """
-        读取管理员角色管理权限主体。
-        """
-
-        return self._accessor.read_authorized_principal(
-            request,
-            ADMIN_IDENTITY_ROLE_MANAGE_AUTHORIZATION_REQUIREMENT,
         )

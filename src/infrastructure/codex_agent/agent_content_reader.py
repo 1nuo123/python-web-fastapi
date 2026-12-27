@@ -6,18 +6,18 @@ from collections.abc import Callable
 from pydantic import JsonValue
 
 from src.core.codex_contract.agent_content_contract import (
+    CONTENT_PREVIEW_CHARS,
     AgentContentReadRequest,
     CodexContentChunk,
     ContentErrorCode,
     ContentField,
     ContentReadError,
-    CONTENT_PREVIEW_CHARS,
     UnavailableContentDescriptor,
 )
+from src.core.codex_contract.app_server_product_contract import AppServerProductTimelineItem
 from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
     AgentThreadHistoryWindowCache,
 )
-from src.core.codex_contract.app_server_product_contract import AppServerProductTimelineItem
 
 
 class AgentContentReader:
@@ -58,7 +58,7 @@ class AgentContentReader:
             preview=body[:CONTENT_PREVIEW_CHARS],
             unavailable_reason=ContentErrorCode.REFERENCE_EXPIRED,
         )
-        update = {name: descriptor.preview, "content": descriptor}
+        update: dict[str, object] = {name: descriptor.preview, "content": descriptor}
         if item.kind == "diff":
             update["changes"] = tuple(
                 change.model_copy(update={"diff": ""}) for change in item.changes
@@ -84,11 +84,11 @@ class AgentContentReader:
             parts = item.get("content")
             body = (
                 "\n".join(
-                    part["text"]
+                    part_text
                     for part in parts
                     if isinstance(part, dict)
                     and part.get("type") == "text"
-                    and isinstance(part.get("text"), str)
+                    and isinstance(part_text := part.get("text"), str)
                 )
                 if isinstance(parts, list)
                 else None
@@ -128,23 +128,24 @@ class AgentContentReader:
             field=field,
             text=body,
             expected_generation=expected_generation,
+        ) or UnavailableContentDescriptor(
+            field=field,
+            revision=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            total_bytes=len(body.encode("utf-8")),
+            preview=body[:CONTENT_PREVIEW_CHARS],
+            unavailable_reason=ContentErrorCode.REFERENCE_EXPIRED,
         )
-        if descriptor is None:
-            descriptor = UnavailableContentDescriptor(
-                field=field,
-                revision=hashlib.sha256(body.encode("utf-8")).hexdigest(),
-                total_bytes=len(body.encode("utf-8")),
-                preview=body[:CONTENT_PREVIEW_CHARS],
-                unavailable_reason=ContentErrorCode.REFERENCE_EXPIRED,
-            )
         result = {**item, "contentDescriptor": descriptor.model_dump(mode="json")}
         if item_type == "userMessage":
             result["content"] = [{"type": "text", "text": descriptor.preview}]
         elif item_type == "reasoning":
             result["summary"] = [descriptor.preview]
         elif item_type == "fileChange":
+            changes = item.get("changes")
+            if not isinstance(changes, list):
+                raise ValueError("文件变更缺少 changes 数组。")
             result["changes"] = [
-                {**change, "diff": ""} for change in item["changes"] if isinstance(change, dict)
+                {**change, "diff": ""} for change in changes if isinstance(change, dict)
             ]
         else:
             result["aggregatedOutput" if item_type == "commandExecution" else "text"] = (

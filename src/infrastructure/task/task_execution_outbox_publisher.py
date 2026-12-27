@@ -20,8 +20,12 @@ from src.infrastructure.outbox.reliable_outbox_runner import ReliableOutboxRunne
 from src.infrastructure.persistence.orm_model.task_execution_outbox_orm_model import (
     TaskExecutionOutboxOrmModel,
 )
+from src.infrastructure.persistence.repository_impl.task_execution_outbox_repository_impl import (
+    TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS,
+)
 from src.infrastructure.task.task_execution_store import (
     DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
+    TaskExecutionOutboxClaimLostError,
     TaskExecutionStore,
 )
 
@@ -82,7 +86,6 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
         self._retry_delay_seconds = retry_delay_seconds
         self._retry_backoff_multiplier = retry_backoff_multiplier
         self._retry_max_delay_seconds = retry_max_delay_seconds
-        self._claim_owner = uuid4().hex
 
     def claim(
         self,
@@ -93,17 +96,37 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
         return self._task_execution_store.list_reserved_outbox(
             limit=limit,
             created_before_epoch=stale_before_epoch,
-            claim_owner=self._claim_owner,
+            claim_owner=uuid4().hex,
         )
 
     def deliver(self, record: TaskExecutionOutboxOrmModel) -> OutboxDeliveryOutcome:
+        try:
+            return self._deliver(record)
+        except TaskExecutionOutboxClaimLostError:
+            return OutboxDeliveryOutcome.UNKNOWN
+
+    def _deliver(self, record: TaskExecutionOutboxOrmModel) -> OutboxDeliveryOutcome:
+        if (
+            not record.claim_owner
+            or record.claimed_at_epoch is None
+            or record.claimed_at_epoch <= int(time()) - TASK_EXECUTION_OUTBOX_CLAIM_LEASE_SECONDS
+        ):
+            # 排队等待其他记录投递期间租约可能已过期，让下一轮重新认领。
+            return OutboxDeliveryOutcome.DEFERRED
         attempt_count = record.attempt_count + 1
         try:
             message = TaskMessageEnvelope.model_validate_json(record.message_json)
             backend = TaskBackend(record.backend)
+            if (
+                message.header.message_id != record.message_id
+                or message.payload.job_kind != record.job_kind
+                or message.payload.deduplication_key != record.deduplication_key
+            ):
+                raise ValueError("任务 Outbox 与消息身份不一致。")
         except (TypeError, ValueError) as exc:
             self._task_execution_store.mark_outbox_failed_permanent(
                 message_id=record.message_id,
+                claim_token=self._claim_token(record),
                 attempt_count=attempt_count,
                 error_type=type(exc).__name__,
                 error_message=str(exc)[:TASK_EXECUTION_OUTBOX_FAILURE_REASON_MAX_LENGTH],
@@ -113,9 +136,19 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
             self._publish_message(backend=backend, message=message)
         except Exception as exc:
             reason = str(exc)[:TASK_EXECUTION_OUTBOX_FAILURE_REASON_MAX_LENGTH]
+            if isinstance(exc, (TimeoutError, ConnectionError)):
+                self._task_execution_store.mark_outbox_unknown(
+                    message_id=record.message_id,
+                    claim_token=self._claim_token(record),
+                    attempt_count=attempt_count,
+                    error_type=type(exc).__name__,
+                    error_message=reason,
+                )
+                return OutboxDeliveryOutcome.UNKNOWN
             if self._is_permanent_publish_error(exc):
                 self._task_execution_store.mark_outbox_failed_permanent(
                     message_id=record.message_id,
+                    claim_token=self._claim_token(record),
                     attempt_count=attempt_count,
                     error_type=type(exc).__name__,
                     error_message=reason,
@@ -140,11 +173,15 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
                 backend=TaskBackend(record.backend),
                 queue_name=record.queue_name,
                 message_id=record.message_id,
+                claim_token=self._claim_token(record),
                 outbox_attempt_count=attempt_count,
             )
+        except TaskExecutionOutboxClaimLostError:
+            return OutboxDeliveryOutcome.UNKNOWN
         except Exception as exc:
             self._task_execution_store.mark_outbox_unknown(
                 message_id=record.message_id,
+                claim_token=self._claim_token(record),
                 attempt_count=attempt_count,
                 error_type=type(exc).__name__,
                 error_message=str(exc)[:TASK_EXECUTION_OUTBOX_FAILURE_REASON_MAX_LENGTH],
@@ -157,13 +194,22 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
         record: TaskExecutionOutboxOrmModel,
         failure_reason: str,
     ) -> None:
-        attempt_count = record.attempt_count + 1
-        self._record_retry_or_permanent(
-            record=record,
-            attempt_count=attempt_count,
-            error_type="OutboxRunnerError",
-            error_message=failure_reason[:TASK_EXECUTION_OUTBOX_FAILURE_REASON_MAX_LENGTH],
-        )
+        try:
+            self._task_execution_store.mark_outbox_unknown(
+                message_id=record.message_id,
+                claim_token=self._claim_token(record),
+                attempt_count=record.attempt_count + 1,
+                error_type="OutboxRunnerError",
+                error_message=failure_reason[:TASK_EXECUTION_OUTBOX_FAILURE_REASON_MAX_LENGTH],
+            )
+        except TaskExecutionOutboxClaimLostError:
+            return
+
+    @staticmethod
+    def _claim_token(record: TaskExecutionOutboxOrmModel) -> str:
+        if not record.claim_owner:
+            raise TaskExecutionOutboxClaimLostError("任务缺少有效租约。")
+        return record.claim_owner
 
     def _record_retry_or_permanent(
         self,
@@ -176,6 +222,7 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
         if attempt_count >= self._max_attempts:
             self._task_execution_store.mark_outbox_failed_permanent(
                 message_id=record.message_id,
+                claim_token=self._claim_token(record),
                 attempt_count=attempt_count,
                 error_type=error_type,
                 error_message=error_message,
@@ -187,6 +234,7 @@ class TaskExecutionOutboxAdapter(ReliableOutboxAdapterPort[TaskExecutionOutboxOr
         )
         self._task_execution_store.mark_outbox_retrying(
             message_id=record.message_id,
+            claim_token=self._claim_token(record),
             attempt_count=attempt_count,
             next_retry_at_epoch=int(time()) + delay,
             last_error_type=error_type,

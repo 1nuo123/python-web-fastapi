@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from src.core.codex_contract.agent_content_contract import ContentDescriptor
-
 import base64
 import binascii
 import hashlib
@@ -15,6 +13,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.core.codex_contract.agent_content_contract import ContentDescriptor
 from src.core.codex_contract.model_catalog_contract import CodexEffectiveExecutionSettings
 from src.core.codex_contract.turn_runtime_contract import CodexTurnRuntime
 

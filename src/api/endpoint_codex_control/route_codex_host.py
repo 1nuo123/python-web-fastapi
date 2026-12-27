@@ -20,19 +20,10 @@ from src.api.endpoint_codex_control.route_codex_diagnostic import CodexDiagnosti
 from src.api.endpoint_codex_control.route_codex_realtime import CodexRealtimeRouteCatalog
 from src.api.endpoint_codex_control.route_codex_thread import CodexThreadRouteCatalog
 from src.api.endpoint_codex_control.route_codex_workspace import CodexWorkspaceRouteCatalog
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.core.codex_contract.active_host_contract import (
     CodexActiveHostState,
     CodexActiveHostSwitchRequest,
-)
-from src.core.codex_contract.agent_enrollment_contract import (
-    CodexPairingCodeRequest,
-    CodexPairingCodeResponse,
 )
 from src.core.codex_contract.codex_runtime_contract import CodexSecurityRateLimitOperation
 from src.core.codex_contract.feature_flags_contract import CodexExperienceFeatureFlags
@@ -105,13 +96,6 @@ class CodexHostRouteCatalog:
             response_model=ResponseEnvelope[CodexHostSnapshot],
             dependencies=[Depends(self.require_codex_host_manage)],
         )
-        self.router.add_api_route(
-            "/codex/hosts/pairing-codes",
-            self.create_pairing_code,
-            methods=["POST"],
-            response_model=ResponseEnvelope[CodexPairingCodeResponse],
-            dependencies=[Depends(self.require_codex_host_manage)],
-        )
         self.router.include_router(CodexWorkspaceRouteCatalog().router)
         self.router.include_router(CodexThreadRouteCatalog().router)
         self.router.include_router(CodexRealtimeRouteCatalog().router)
@@ -134,37 +118,6 @@ class CodexHostRouteCatalog:
         self._accessor.read_authorized_principal(
             request,
             CODEX_HOST_MANAGE_AUTHORIZATION_REQUIREMENT,
-        )
-
-    async def create_pairing_code(
-        self,
-        request: Request,
-        body: CodexPairingCodeRequest,
-    ) -> ResponseEnvelope[CodexPairingCodeResponse]:
-        principal = self._accessor.read_authenticated_principal(request)
-        runtime = request.app.state.container.resource_mount.get_codex_control_runtime()
-        if not runtime.settings.allow_legacy_agent_bearer:
-            raise HttpFaultException(
-                status_code=HTTPStatus.GONE,
-                error_code=CodexErrorCode.STATE_CONFLICT,
-                message="旧版Codex配对码已经停用。",
-            )
-        issue = await self._accessor.read_request_execution_bridge(request).run_sync(
-            execution_name="default_sync_usecase",
-            callable_object=request.app.state.container.resource_mount.get_codex_control_runtime().pairing_service.issue,
-            owner_subject_id=principal.subject_id,
-            display_name=body.display_name,
-            platform=body.platform,
-        )
-        return self._accessor.read_response_factory(request).build(
-            code=str(SuccessCode.OK),
-            message="Codex配对码已生成。",
-            request_scope=self._accessor.read_request_scope(request),
-            data=CodexPairingCodeResponse(
-                host_id=issue.host_id,
-                pairing_code=issue.pairing_code,
-                expires_at=issue.expires_at,
-            ),
         )
 
     async def get_active_host(self, request: Request) -> ResponseEnvelope[CodexActiveHostState]:
@@ -337,12 +290,8 @@ class CodexControlBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.CODEX_CONTROL.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=CodexHostRouteCatalog().router,
-            ),
+    def provide(self) -> WebBundle:
+        return WebBundle(
+            module_name=self.module_name,
+            router=CodexHostRouteCatalog().router,
         )

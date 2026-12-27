@@ -104,6 +104,7 @@ class TestAdminSettingsContract:
                     "detail": {
                         "kind": ADMIN_SETTINGS_RELOAD_REQUEST_KIND,
                         "schema_version": ADMIN_SETTINGS_RELOAD_SCHEMA_VERSION,
+                        "expected_digest": TEST_DIGEST,
                     },
                 }
             )

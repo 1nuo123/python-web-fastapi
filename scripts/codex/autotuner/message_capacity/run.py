@@ -16,28 +16,27 @@ import time
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT))
-from scripts.codex.autotuner.message_capacity.report import write_report
-
+sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[4]))
 import psutil
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
+
+from scripts.codex.autotuner.message_capacity.report import write_report
 from src.core.codex_contract.agent_content_contract import AgentContentReadRequest, ContentField
 from src.core.codex_contract.connection_session_contract import (
     CodexConnectionFrame,
     CodexConnectionTransportClosed,
 )
 from src.infrastructure.codex.codex_connection_session import (
-    CodexDuplexConnectionSession,
     CodexConnectionSessionPolicy,
+    CodexDuplexConnectionSession,
 )
+from src.infrastructure.codex_agent.agent_content_reader import AgentContentReader
 from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
     AgentThreadHistoryWindowCache,
 )
-from src.infrastructure.codex_agent.agent_content_reader import AgentContentReader
 
 
 def frame(identity, kind, payload):

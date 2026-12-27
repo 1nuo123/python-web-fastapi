@@ -1,0 +1,2845 @@
+{
+  "schema_version": 1,
+  "evaluator_version": 2,
+  "contract_digest": "447cf3aecfe2c4c5d21e8c6d6e4d7f52bfad3d171144dc5f186a390d04d48082",
+  "previous_contract_digests": [
+    "8c3bb930f5f6bb57a076ea3e83c3833b524a1f494891e525b9a741a345fcf2b3"
+  ],
+  "baseline_codex_version": "0.177.3",
+  "methods": [
+    {
+      "method": "initialize",
+      "kind": "request",
+      "capability_group": "core_read",
+      "capability_id": "core_read",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v1/InitializeParams.json",
+      "response_schema_file": "v1/InitializeResponse.json",
+      "request_rules": [
+        {
+          "path": "clientInfo.name",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "clientInfo.title",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "clientInfo.version",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "capabilities.experimentalApi",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        },
+        {
+          "path": "capabilities.requestAttestation",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "userAgent",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "account/read",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "account.read",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/GetAccountParams.json",
+      "response_schema_file": "v2/GetAccountResponse.json",
+      "request_rules": [
+        {
+          "path": "refreshToken",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "account",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": []
+        }
+      ]
+    },
+    {
+      "method": "config/read",
+      "kind": "request",
+      "capability_group": "execution_settings",
+      "capability_id": "execution_settings",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ConfigReadParams.json",
+      "response_schema_file": "v2/ConfigReadResponse.json",
+      "request_rules": [
+        {
+          "path": "cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "includeLayers",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "config",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        },
+        {
+          "path": "config.model",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "config.model_reasoning_effort",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "config.sandbox_mode",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "config.approval_policy",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string",
+            "object"
+          ]
+        },
+        {
+          "path": "config.sandbox_workspace_write",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "configRequirements/read",
+      "kind": "request",
+      "capability_group": "execution_settings",
+      "capability_id": "execution_settings",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": null,
+      "response_schema_file": "v2/ConfigRequirementsReadResponse.json",
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "requirements",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        },
+        {
+          "path": "requirements.allowedSandboxModes",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "array"
+          ]
+        },
+        {
+          "path": "requirements.allowedApprovalPolicies",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "array"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "model/list",
+      "kind": "request",
+      "capability_group": "execution_settings",
+      "capability_id": "execution_settings",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ModelListParams.json",
+      "response_schema_file": "v2/ModelListResponse.json",
+      "request_rules": [
+        {
+          "path": "cursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "limit",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "data[].model",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].supportedReasoningEfforts[].reasoningEffort",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].defaultReasoningEffort",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].isDefault",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        },
+        {
+          "path": "data[].hidden",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        },
+        {
+          "path": "nextCursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/list",
+      "kind": "request",
+      "capability_group": "core_read",
+      "capability_id": "core_read",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadListParams.json",
+      "response_schema_file": "v2/ThreadListResponse.json",
+      "request_rules": [
+        {
+          "path": "cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "cursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "limit",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "archived",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        },
+        {
+          "path": "useStateDbOnly",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        },
+        {
+          "path": "sortKey",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [
+            "recency_at"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "sortDirection",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [
+            "desc"
+          ],
+          "value_types": []
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "data[].id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].status.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].createdAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "data[].updatedAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "nextCursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/read",
+      "kind": "request",
+      "capability_group": "core_read",
+      "capability_id": "core_read",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadReadParams.json",
+      "response_schema_file": "v2/ThreadReadResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "includeTurns",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "thread.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.status.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.createdAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "thread.updatedAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "thread.turns[].id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.turns[].status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.turns[].items[].id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.turns[].items[].type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/turns/list",
+      "kind": "request",
+      "capability_group": "core_read",
+      "capability_id": "core_read",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadTurnsListParams.json",
+      "response_schema_file": "v2/ThreadTurnsListResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "cursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "limit",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "sortDirection",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "asc",
+            "desc"
+          ],
+          "value_types": []
+        }
+      ],
+      "request_variants": [
+        {
+          "name": "itemsView.full",
+          "discriminator_path": "itemsView",
+          "discriminator_value": "full",
+          "required_paths": [
+            {
+              "path": "itemsView",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "full"
+              ],
+              "value_types": []
+            }
+          ]
+        },
+        {
+          "name": "itemsView.notLoaded",
+          "discriminator_path": "itemsView",
+          "discriminator_value": "notLoaded",
+          "required_paths": [
+            {
+              "path": "itemsView",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "notLoaded"
+              ],
+              "value_types": []
+            }
+          ]
+        }
+      ],
+      "response_rules": [
+        {
+          "path": "data[].id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].items[].id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].items[].type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "nextCursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/items/list",
+      "kind": "request",
+      "capability_group": "bounded_content",
+      "capability_id": "bounded_content",
+      "effect": "read",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadItemsListParams.json",
+      "response_schema_file": "v2/ThreadItemsListResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "cursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "limit",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "sortDirection",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "desc"
+          ],
+          "value_types": []
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "data[].turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].item.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "data[].item.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "nextCursor",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/start",
+      "kind": "request",
+      "capability_group": "write_core",
+      "capability_id": "write_core",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadStartParams.json",
+      "response_schema_file": "v2/ThreadStartResponse.json",
+      "request_rules": [
+        {
+          "path": "approvalPolicy",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "untrusted",
+            "on-request",
+            "never"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "approvalsReviewer",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "user"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "model",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "sandbox",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "read-only",
+            "workspace-write",
+            "danger-full-access"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "config",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "thread.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.status.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.createdAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "thread.updatedAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/resume",
+      "kind": "request",
+      "capability_group": "write_core",
+      "capability_id": "write_core",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadResumeParams.json",
+      "response_schema_file": "v2/ThreadResumeResponse.json",
+      "request_rules": [
+        {
+          "path": "approvalPolicy",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "untrusted",
+            "on-request",
+            "never"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "approvalsReviewer",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "user"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "model",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "sandbox",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "read-only",
+            "workspace-write",
+            "danger-full-access"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "config",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        },
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "thread.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.status.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.createdAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "thread.updatedAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/name/set",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "thread.name_set",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadSetNameParams.json",
+      "response_schema_file": "v2/ThreadSetNameResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "name",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": []
+    },
+    {
+      "method": "thread/archive",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "thread.archive",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadArchiveParams.json",
+      "response_schema_file": "v2/ThreadArchiveResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": []
+    },
+    {
+      "method": "thread/unarchive",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "thread.unarchive",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadUnarchiveParams.json",
+      "response_schema_file": "v2/ThreadUnarchiveResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": []
+    },
+    {
+      "method": "thread/delete",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "thread.delete",
+      "effect": "mutation",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadDeleteParams.json",
+      "response_schema_file": "v2/ThreadDeleteResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": []
+    },
+    {
+      "method": "thread/compact/start",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "thread.compact",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/ThreadCompactStartParams.json",
+      "response_schema_file": "v2/ThreadCompactStartResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": []
+    },
+    {
+      "method": "turn/start",
+      "kind": "request",
+      "capability_group": "write_core",
+      "capability_id": "write_core",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/TurnStartParams.json",
+      "response_schema_file": "v2/TurnStartResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "clientUserMessageId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "approvalPolicy",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "untrusted",
+            "on-request",
+            "never"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "approvalsReviewer",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "user"
+          ],
+          "value_types": []
+        },
+        {
+          "path": "cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "model",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "effort",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string",
+            "null"
+          ]
+        }
+      ],
+      "request_variants": [
+        {
+          "name": "input[].type.text",
+          "discriminator_path": "input[].type",
+          "discriminator_value": "text",
+          "required_paths": [
+            {
+              "path": "input[].type",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "text"
+              ],
+              "value_types": []
+            },
+            {
+              "path": "input[].text",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "string"
+              ]
+            },
+            {
+              "path": "input[].text_elements",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "array"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "sandboxPolicy.type.readOnly",
+          "discriminator_path": "sandboxPolicy.type",
+          "discriminator_value": "readOnly",
+          "required_paths": [
+            {
+              "path": "sandboxPolicy.type",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "readOnly"
+              ],
+              "value_types": []
+            },
+            {
+              "path": "sandboxPolicy.networkAccess",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "boolean"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "sandboxPolicy.type.workspaceWrite",
+          "discriminator_path": "sandboxPolicy.type",
+          "discriminator_value": "workspaceWrite",
+          "required_paths": [
+            {
+              "path": "sandboxPolicy.type",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "workspaceWrite"
+              ],
+              "value_types": []
+            },
+            {
+              "path": "sandboxPolicy.writableRoots[]",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "string"
+              ]
+            },
+            {
+              "path": "sandboxPolicy.networkAccess",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "boolean"
+              ]
+            },
+            {
+              "path": "sandboxPolicy.excludeSlashTmp",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "boolean"
+              ]
+            },
+            {
+              "path": "sandboxPolicy.excludeTmpdirEnvVar",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "boolean"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "sandboxPolicy.type.dangerFullAccess",
+          "discriminator_path": "sandboxPolicy.type",
+          "discriminator_value": "dangerFullAccess",
+          "required_paths": [
+            {
+              "path": "sandboxPolicy.type",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "dangerFullAccess"
+              ],
+              "value_types": []
+            }
+          ]
+        }
+      ],
+      "response_rules": [
+        {
+          "path": "turn.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turn.status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "turn/steer",
+      "kind": "request",
+      "capability_group": "optional",
+      "capability_id": "turn.steer",
+      "effect": "mutation",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/TurnSteerParams.json",
+      "response_schema_file": "v2/TurnSteerResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "clientUserMessageId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "expectedTurnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [
+        {
+          "name": "input[].type.text",
+          "discriminator_path": "input[].type",
+          "discriminator_value": "text",
+          "required_paths": [
+            {
+              "path": "input[].type",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "text"
+              ],
+              "value_types": []
+            },
+            {
+              "path": "input[].text",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "string"
+              ]
+            },
+            {
+              "path": "input[].text_elements",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "array"
+              ]
+            }
+          ]
+        }
+      ],
+      "response_rules": [
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "turn/interrupt",
+      "kind": "request",
+      "capability_group": "write_core",
+      "capability_id": "write_core",
+      "effect": "mutation",
+      "idempotent": true,
+      "retry_on_overload": true,
+      "ordering_barrier": true,
+      "params_schema_file": "v2/TurnInterruptParams.json",
+      "response_schema_file": "v2/TurnInterruptResponse.json",
+      "request_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ],
+      "request_variants": [],
+      "response_rules": []
+    },
+    {
+      "method": "item/commandExecution/requestApproval",
+      "kind": "server_request",
+      "capability_group": "approvals",
+      "capability_id": "approvals",
+      "effect": "server_request",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "CommandExecutionRequestApprovalParams.json",
+      "response_schema_file": "CommandExecutionRequestApprovalResponse.json",
+      "request_rules": [],
+      "request_variants": [
+        {
+          "name": "decision.accept",
+          "discriminator_path": "decision",
+          "discriminator_value": "accept",
+          "required_paths": [
+            {
+              "path": "decision",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "accept"
+              ],
+              "value_types": []
+            }
+          ]
+        },
+        {
+          "name": "decision.decline",
+          "discriminator_path": "decision",
+          "discriminator_value": "decline",
+          "required_paths": [
+            {
+              "path": "decision",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "decline"
+              ],
+              "value_types": []
+            }
+          ]
+        },
+        {
+          "name": "decision.cancel",
+          "discriminator_path": "decision",
+          "discriminator_value": "cancel",
+          "required_paths": [
+            {
+              "path": "decision",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "cancel"
+              ],
+              "value_types": []
+            }
+          ]
+        },
+        {
+          "name": "decision.acceptForSession",
+          "discriminator_path": "decision",
+          "discriminator_value": "acceptForSession",
+          "required_paths": [
+            {
+              "path": "decision",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "acceptForSession"
+              ],
+              "value_types": []
+            }
+          ]
+        },
+        {
+          "name": "acceptWithExecpolicyAmendment",
+          "discriminator_path": "decision",
+          "discriminator_value": "acceptWithExecpolicyAmendment",
+          "required_paths": [
+            {
+              "path": "decision.acceptWithExecpolicyAmendment.execpolicy_amendment[]",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "string"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "applyNetworkPolicyAmendment",
+          "discriminator_path": "decision",
+          "discriminator_value": "applyNetworkPolicyAmendment",
+          "required_paths": [
+            {
+              "path": "decision.applyNetworkPolicyAmendment.network_policy_amendment.action",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [
+                "allow",
+                "deny"
+              ],
+              "value_types": []
+            },
+            {
+              "path": "decision.applyNetworkPolicyAmendment.network_policy_amendment.host",
+              "required": true,
+              "nullable_allowed": false,
+              "enum_values_sent": [],
+              "value_types": [
+                "string"
+              ]
+            }
+          ]
+        }
+      ],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/fileChange/requestApproval",
+      "kind": "server_request",
+      "capability_group": "approvals",
+      "capability_id": "approvals",
+      "effect": "server_request",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "FileChangeRequestApprovalParams.json",
+      "response_schema_file": "FileChangeRequestApprovalResponse.json",
+      "request_rules": [
+        {
+          "path": "decision",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "accept",
+            "decline",
+            "cancel",
+            "acceptForSession"
+          ],
+          "value_types": []
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/permissions/requestApproval",
+      "kind": "server_request",
+      "capability_group": "approvals",
+      "capability_id": "approvals",
+      "effect": "server_request",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": true,
+      "params_schema_file": "PermissionsRequestApprovalParams.json",
+      "response_schema_file": "PermissionsRequestApprovalResponse.json",
+      "request_rules": [
+        {
+          "path": "permissions",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        },
+        {
+          "path": "permissions.fileSystem",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "object",
+            "null"
+          ]
+        },
+        {
+          "path": "permissions.network",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "object",
+            "null"
+          ]
+        },
+        {
+          "path": "scope",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [
+            "turn",
+            "session"
+          ],
+          "value_types": []
+        }
+      ],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "permissions",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        },
+        {
+          "path": "permissions.fileSystem",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        },
+        {
+          "path": "permissions.network",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "account/rateLimits/updated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/AccountRateLimitsUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "rateLimits",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "object"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/started",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadStartedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "thread.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.status.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.cwd",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "thread.createdAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        },
+        {
+          "path": "thread.updatedAt",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "integer"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/status/changed",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadStatusChangedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "status.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "remoteControl/status/changed",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/RemoteControlStatusChangedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": []
+        }
+      ]
+    },
+    {
+      "method": "mcpServer/startupStatus/updated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/McpServerStatusUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "name",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": []
+        }
+      ]
+    },
+    {
+      "method": "thread/name/updated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadNameUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "threadName",
+          "required": false,
+          "nullable_allowed": true,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/settings/updated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadSettingsUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "threadSettings",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": []
+        }
+      ]
+    },
+    {
+      "method": "thread/archived",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadArchivedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "thread/unarchived",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ThreadUnarchivedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "turn/started",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/TurnStartedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turn.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turn.status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "turn/completed",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/TurnCompletedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turn.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turn.status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/started",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ItemStartedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "item.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "item.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/completed",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ItemCompletedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "item.id",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "item.type",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/agentMessage/delta",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/AgentMessageDeltaNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "delta",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/commandExecution/outputDelta",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/CommandExecutionOutputDeltaNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "delta",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/fileChange/outputDelta",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/FileChangeOutputDeltaNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "delta",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "item/fileChange/patchUpdated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/FileChangePatchUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "itemId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "changes[]",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": []
+        }
+      ]
+    },
+    {
+      "method": "serverRequest/resolved",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ServerRequestResolvedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "requestId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string",
+            "integer"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "turn/plan/updated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/TurnPlanUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "plan[].step",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "plan[].status",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "turn/diff/updated",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/TurnDiffUpdatedNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "diff",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "warning",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/WarningNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "message",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "guardianWarning",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/GuardianWarningNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "message",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "configWarning",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ConfigWarningNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "summary",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "deprecationNotice",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/DeprecationNoticeNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "summary",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        }
+      ]
+    },
+    {
+      "method": "error",
+      "kind": "notification",
+      "capability_group": "notifications",
+      "capability_id": "notifications",
+      "effect": "notification",
+      "idempotent": false,
+      "retry_on_overload": false,
+      "ordering_barrier": false,
+      "params_schema_file": "v2/ErrorNotification.json",
+      "response_schema_file": null,
+      "request_rules": [],
+      "request_variants": [],
+      "response_rules": [
+        {
+          "path": "threadId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "turnId",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "error.message",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "string"
+          ]
+        },
+        {
+          "path": "willRetry",
+          "required": true,
+          "nullable_allowed": false,
+          "enum_values_sent": [],
+          "value_types": [
+            "boolean"
+          ]
+        }
+      ]
+    }
+  ]
+}

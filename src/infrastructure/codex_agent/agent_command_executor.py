@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -53,7 +54,10 @@ from src.domain.codex.agent_command_policy import (
     calculate_agent_request_digest,
     read_upstream_identifiers,
 )
-from src.infrastructure.codex_agent.agent_command_journal import AgentCommandJournal
+from src.infrastructure.codex_agent.agent_command_journal import (
+    AGENT_COMMAND_INTERRUPTED_BEFORE_EXECUTION,
+    AgentCommandJournal,
+)
 from src.infrastructure.codex_agent.agent_execution_root_store import (
     AgentExecutionRootStore,
 )
@@ -67,6 +71,8 @@ from src.infrastructure.codex_agent.agent_thread_history_window_cache import (
 )
 from src.infrastructure.codex_agent.agent_timeline_store import AgentTimelineStore
 from src.infrastructure.codex_agent.agent_workspace_registry import AgentWorkspaceRegistry
+
+logger = logging.getLogger(__name__)
 
 AgentCommandAckSender = Callable[[CodexAgentCommandAck], Awaitable[None]]
 AgentCommandResultSender = Callable[[CodexAgentCommandResult], Awaitable[None]]
@@ -141,9 +147,12 @@ class AgentCommandExecutor:
     async def execute(self, command: CodexAgentCommand) -> None:
         """生命周期取消必须收束已登记命令；网络投递不改变本地终态。"""
         self._side_effect_started = False
+        self._owns_execution = False
         try:
             await self._execute(command)
         except asyncio.CancelledError:
+            if not self._owns_execution:
+                raise
             record = self._journal.read(str(command.command_id))
             if record is not None and record.state in {
                 AgentCommandJournalState.RECEIVED,
@@ -171,6 +180,25 @@ class AgentCommandExecutor:
         if self._admission_check is not None:
             self._admission_check()
 
+    async def _reject_before_execution(
+        self,
+        command: CodexAgentCommand,
+        identity: AgentCommandIdentity,
+        *,
+        interrupted: bool,
+        reason: str,
+    ) -> None:
+        summary = AgentCommandResultSummary(outcome_code=reason)
+        if interrupted:
+            if not self._journal.reject_interrupted(identity, summary):
+                current = self._journal.claim(identity).record
+                await self._replay(command, current.state, current.result_summary)
+                return
+        else:
+            self._journal.mark_failed(identity.command_id, result_summary=summary)
+        await self._ack_sender(self._build_ack(command, "failed", replayed=interrupted))
+        await self._send_summary_result(command, summary, outcome="failed")
+
     async def _execute(self, command: CodexAgentCommand) -> None:
         """登记后逐副作用核对原连接准入。"""
 
@@ -182,18 +210,54 @@ class AgentCommandExecutor:
             request_digest=command.request_digest,
         )
         claim = self._journal.claim(identity)
-        if claim.kind == AgentCommandClaimKind.REPLAY:
+        interrupted = (
+            claim.kind is AgentCommandClaimKind.REPLAY
+            and claim.record.state is AgentCommandJournalState.RECEIVED
+            and claim.record.result_summary is not None
+            and claim.record.result_summary.outcome_code
+            == AGENT_COMMAND_INTERRUPTED_BEFORE_EXECUTION
+        )
+        if claim.kind is AgentCommandClaimKind.REPLAY and not interrupted:
             await self._replay(command, claim.record.state, claim.record.result_summary)
             return
+        if interrupted and command.deadline > datetime.now(UTC):
+            self._require_admission()
+            try:
+                if command.command_type == "workspace.settings":
+                    workspace_key = command.params.get("workspace_key")
+                    if not isinstance(workspace_key, str) or self._workspace_registry is None:
+                        raise ValueError("项目设置恢复缺少工作区。")
+                    self._workspace_registry.resolve_root(workspace_key)
+                elif command.command_type != "approval.decision":
+                    self._command_policy.build_request(
+                        command_type=command.command_type, params=command.params
+                    )
+            except (OSError, ValueError, RuntimeError):
+                await self._reject_before_execution(
+                    command, identity, interrupted=True, reason="command_rejected"
+                )
+                return
+            self._require_admission()
         if command.deadline <= datetime.now(UTC):
-            summary = AgentCommandResultSummary(outcome_code="deadline_expired")
-            self._journal.mark_failed(str(command.command_id), result_summary=summary)
-            await self._ack_sender(self._build_ack(command, "failed", replayed=False))
-            await self._send_summary_result(command, summary, outcome="failed")
+            await self._reject_before_execution(
+                command, identity, interrupted=interrupted, reason="deadline_expired"
+            )
             return
-        self._journal.mark_executing(str(command.command_id))
+        if interrupted:
+            if not self._journal.reclaim_interrupted(identity):
+                current = self._journal.claim(identity).record
+                await self._replay(command, current.state, current.result_summary)
+                return
+        else:
+            self._journal.mark_executing(str(command.command_id))
+        self._owns_execution = True
         await self._ack_sender(self._build_ack(command, "executing", replayed=False))
-        timeout_seconds = max((command.deadline - datetime.now(UTC)).total_seconds(), 0.001)
+        timeout_seconds = (command.deadline - datetime.now(UTC)).total_seconds()
+        if timeout_seconds <= 0:
+            await self._reject_before_execution(
+                command, identity, interrupted=False, reason="deadline_expired"
+            )
+            return
         command_deadline = asyncio.get_running_loop().time() + timeout_seconds
         worktree_context: AgentWorktreeExecutionContext | None = None
         try:
@@ -293,7 +357,25 @@ class AgentCommandExecutor:
                             timeout_seconds=remaining,
                             operation_id=str(command.operation_id),
                         )
-                        if command.params.get("history_window") is not None:
+                        if (
+                            self._history_capacity_registry is not None
+                            and isinstance(metadata, Mapping)
+                            and isinstance(metadata.get("thread"), Mapping)
+                        ):
+                            metadata_thread = metadata["thread"]
+                            assert isinstance(metadata_thread, Mapping)
+                            self._history_capacity_registry.register(
+                                thread_id,
+                                metadata_thread.get("path"),
+                            )
+                        if (
+                            command.params.get("history_window") is None
+                            and self._history_capacity_registry is not None
+                            and self._history_capacity_registry.should_omit(thread_id)
+                        ):
+                            result = metadata
+                            history_omitted = True
+                        elif command.params.get("history_window") is not None:
                             result = await read_thread_history_window(
                                 self._client,
                                 metadata,
@@ -388,7 +470,17 @@ class AgentCommandExecutor:
             )
             return
         except AppServerMessageTooLargeError:
-            await self._cleanup_failed_worktree(worktree_context)
+            if command.command_type != "thread.start" or not self._side_effect_started:
+                await self._cleanup_failed_worktree(worktree_context)
+            requested_thread_id = command.params.get("threadId")
+            if (
+                command.command_type == "thread.read"
+                and isinstance(requested_thread_id, str)
+                and requested_thread_id
+                and self._history_capacity_registry is not None
+            ):
+                # 被 LRU 淘汰的超大线程再次触发单行或分页超限时自动重登记，后续读取直接走有界分页/省略路径。
+                self._history_capacity_registry.mark_oversized(requested_thread_id)
             if command.command_type not in {"thread.list", "thread.read"}:
                 summary = AgentCommandResultSummary(outcome_code="response_too_large_unknown")
                 self._journal.mark_unknown(
@@ -488,6 +580,13 @@ class AgentCommandExecutor:
             )
             return
         thread_id, turn_id = read_upstream_identifiers(result)
+        target_thread = command.params.get("threadId")
+        if thread_id is None and isinstance(target_thread, str) and target_thread:
+            thread_id = target_thread
+        if turn_id is None and isinstance(result, Mapping):
+            target_turn = result.get("turnId")
+            if isinstance(target_turn, str) and target_turn:
+                turn_id = target_turn
         self._journal.mark_accepted(
             str(command.command_id),
             result_summary=AgentCommandResultSummary(
@@ -725,14 +824,35 @@ class AgentCommandExecutor:
                 if policy.enabled:
                     if port is None:
                         raise RuntimeError("隔离工作树适配器未装配。")
-                    result = await asyncio.to_thread(
-                        port.create,
-                        GitWorktreeCreateRequest(
-                            workspace_key=workspace_key,
-                            thread_id=str(command.command_id),
-                            policy=policy,
-                        ),
+                    creation = asyncio.create_task(
+                        asyncio.to_thread(
+                            port.create,
+                            GitWorktreeCreateRequest(
+                                workspace_key=workspace_key,
+                                thread_id=str(command.command_id),
+                                policy=policy,
+                            ),
+                        )
                     )
+                    try:
+                        result = await asyncio.shield(creation)
+                    except asyncio.CancelledError:
+                        # to_thread 不随调用方退出，待创建落盘后回收本次尚未送往上游的目录。
+                        try:
+                            result = await creation
+                            if result.success and result.snapshot is not None:
+                                await self._cleanup_failed_worktree(
+                                    AgentWorktreeExecutionContext(
+                                        workspace_key=workspace_key,
+                                        worktree_id=result.snapshot.worktree_id,
+                                        root=result.snapshot.path,
+                                        created=True,
+                                        root_kind=RootKind.ISOLATED_WORKTREE,
+                                    )
+                                )
+                        except (OSError, RuntimeError, ValueError):
+                            logger.warning("已取消的工作树创建未能收尾。", exc_info=True)
+                        raise
                     if not result.success or result.snapshot is None:
                         raise RuntimeError(result.message or "隔离工作树创建失败。")
                     return AgentWorktreeExecutionContext(
@@ -797,11 +917,30 @@ class AgentCommandExecutor:
         thread_id: str | None,
     ) -> None:
         port = self._worktree_port
+        store = self._execution_root_store
         if context is None:
             return
         if thread_id is None:
             await self._cleanup_failed_worktree(context)
             return
+        if context.created or context.root_kind is RootKind.ISOLATED_WORKTREE:
+            fallback_binding = ExecutionRootBinding.for_worktree(
+                thread_id=thread_id,
+                workspace_key=context.workspace_key,
+                execution_root=context.root,
+                worktree_id=context.worktree_id,
+            )
+        else:
+            fallback_binding = ExecutionRootBinding.for_workspace(
+                thread_id=thread_id,
+                workspace_key=context.workspace_key,
+                execution_root=context.root,
+                root_kind=context.root_kind,
+            )
+        if store is not None:
+            # 上游 thread/start 已返回有效 upstream_thread_id：先写入保底执行根绑定，
+            # 防止后续 bind_thread 本地 I/O 异常导致孤儿会话或重投重复创建会话。
+            store.save(fallback_binding)
         if context.created:
             if port is None:
                 raise RuntimeError("隔离工作树适配器未装配。")
@@ -815,29 +954,15 @@ class AgentCommandExecutor:
             )
             if not result.success or result.snapshot is None:
                 raise RuntimeError(result.message or "隔离工作树线程绑定失败。")
-            binding = ExecutionRootBinding.for_worktree(
-                thread_id=thread_id,
-                workspace_key=context.workspace_key,
-                execution_root=result.snapshot.path,
-                worktree_id=result.snapshot.worktree_id,
-            )
-        elif context.root_kind is RootKind.ISOLATED_WORKTREE:
-            binding = ExecutionRootBinding.for_worktree(
-                thread_id=thread_id,
-                workspace_key=context.workspace_key,
-                execution_root=context.root,
-                worktree_id=context.worktree_id,
-            )
-        else:
-            binding = ExecutionRootBinding.for_workspace(
-                thread_id=thread_id,
-                workspace_key=context.workspace_key,
-                execution_root=context.root,
-                root_kind=context.root_kind,
-            )
-        store = self._execution_root_store
-        if store is not None:
-            store.save(binding)
+            if store is not None and result.snapshot.path != context.root:
+                store.save(
+                    ExecutionRootBinding.for_worktree(
+                        thread_id=thread_id,
+                        workspace_key=context.workspace_key,
+                        execution_root=result.snapshot.path,
+                        worktree_id=result.snapshot.worktree_id,
+                    )
+                )
 
     async def _cleanup_failed_worktree(
         self,
@@ -846,14 +971,20 @@ class AgentCommandExecutor:
         port = self._worktree_port
         if port is None or context is None or not context.created:
             return
-        await asyncio.to_thread(
-            port.remove,
-            GitWorktreeRemoveRequest(
-                workspace_key=context.workspace_key,
-                worktree_id=context.worktree_id,
-                force=False,
-            ),
-        )
+        try:
+            result = await asyncio.to_thread(
+                port.remove,
+                GitWorktreeRemoveRequest(
+                    workspace_key=context.workspace_key,
+                    worktree_id=context.worktree_id,
+                    force=False,
+                ),
+            )
+        except (OSError, RuntimeError, ValueError):
+            logger.warning("预绑定工作树未清理：%s", context.worktree_id, exc_info=True)
+            return
+        if not result.success:
+            logger.warning("预绑定工作树仍待清理：%s", context.worktree_id)
 
     async def _replay(
         self,
@@ -877,6 +1008,12 @@ class AgentCommandExecutor:
                 recovery_required=recovery_required,
             )
         )
+        if state in {
+            AgentCommandJournalState.RECEIVED,
+            AgentCommandJournalState.EXECUTING,
+            AgentCommandJournalState.ACCEPTED,
+        }:
+            return
         if recovery_required:
             await self._result_sender(
                 CodexAgentCommandResult(

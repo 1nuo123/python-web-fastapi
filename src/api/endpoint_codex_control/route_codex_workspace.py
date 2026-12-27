@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from src.api.dependency_context_accessor import DependencyContextAccessor
+from src.core.codex_contract.turn_contract import CodexOperationAccepted
 from src.core.codex_contract.workspace_contract import (
     CodexWorkspaceCollection,
     CodexWorkspaceExecutionPreferencesResult,
@@ -15,11 +16,10 @@ from src.core.codex_contract.workspace_contract import (
     CodexWorkspaceUpdateRequest,
     ProjectExecutionSettingsApply,
 )
-from src.core.codex_contract.turn_contract import CodexOperationAccepted
-from src.domain.codex.codex_authorization_policy import CODEX_FULL_ACCESS_AUTHORIZATION_REQUIREMENT
 from src.core.exception_contract.error_code_catalog_contract import SuccessCode
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
 from src.domain.codex.codex_authorization_policy import (
+    CODEX_FULL_ACCESS_AUTHORIZATION_REQUIREMENT,
     CODEX_HOST_MANAGE_AUTHORIZATION_REQUIREMENT,
     CODEX_OPERATE_AUTHORIZATION_REQUIREMENT,
     CODEX_READ_AUTHORIZATION_REQUIREMENT,

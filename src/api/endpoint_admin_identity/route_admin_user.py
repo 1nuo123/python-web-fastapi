@@ -69,14 +69,7 @@ from src.application.ports.admin_identity_port import (
     ADMIN_IDENTITY_QUERY_OFFSET_MINIMUM,
     AdminUserListQuery,
 )
-from src.core.auth_contract.authenticated_principal_contract import (
-    AuthenticatedPrincipal,
-)
 from src.core.http_contract.response_envelope_contract import ResponseEnvelope
-from src.domain.auth.admin_route_authorization_policy import (
-    ADMIN_IDENTITY_PASSWORD_RESET_AUTHORIZATION_REQUIREMENT,
-    ADMIN_IDENTITY_USER_MANAGE_AUTHORIZATION_REQUIREMENT,
-)
 
 
 class AdminUserRouteCatalog(AdminIdentityRouteSupport):
@@ -115,7 +108,7 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
 
         page = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_list_admin_users_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).list_users,
             query=AdminUserListQuery(
                 keyword=keyword,
                 role_key=role_key,
@@ -143,7 +136,7 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
 
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_get_admin_user_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).get_user,
             subject_id=subject_id,
         )
         return self._build_response(
@@ -163,26 +156,26 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
         创建管理员用户。
         """
 
-        principal = self._read_user_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserCreateRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_CREATE,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_create_admin_user_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).create_user,
             command=AdminUserCreateCommand(
                 username=detail.username,
                 password_plain=detail.password.get_secret_value(),
                 role_keys=detail.role_keys,
                 subject_id=detail.subject_id,
             ),
+            audit_context=audit_context,
         )
         user_payload = AdminUserPayload.from_snapshot(snapshot)
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_CREATE,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=user_payload.subject_id,
-        )
         return self._build_response(
             request=request,
             message=ADMIN_USER_CREATE_SUCCESS_MESSAGE,
@@ -201,24 +194,24 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
         更新管理员用户。
         """
 
-        principal = self._read_user_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserUpdateRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_UPDATE,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_update_admin_user_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).update_user,
             command=AdminUserUpdateCommand(
                 actor_subject_id=principal.subject_id,
                 subject_id=subject_id,
                 username=detail.username,
                 is_active=None,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_UPDATE,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=subject_id,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -238,23 +231,23 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
         重置管理员用户密码。
         """
 
-        principal = self._read_password_reset_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserPasswordResetRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_PASSWORD_RESET,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_reset_admin_user_password_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).reset_password,
             command=AdminUserPasswordResetCommand(
                 actor_subject_id=principal.subject_id,
                 subject_id=subject_id,
                 password_plain=detail.password.get_secret_value(),
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_PASSWORD_RESET,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=subject_id,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -274,24 +267,24 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
         替换管理员用户角色。
         """
 
-        principal = self._read_grant_admin_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserRoleReplaceRequest)
         self._assert_grant_confirmation(detail.confirmation)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_ROLE_REPLACE,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_replace_admin_user_roles_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).replace_roles,
             command=AdminUserRoleReplaceCommand(
                 actor_subject_id=principal.subject_id,
                 subject_id=subject_id,
                 role_keys=detail.role_keys,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_ROLE_REPLACE,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=subject_id,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -309,24 +302,24 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
     ) -> ResponseEnvelope[AdminIdentityEnvelope]:
         """替换管理员用户直接 scope。"""
 
-        principal = self._read_grant_admin_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserScopeReplaceRequest)
         self._assert_grant_confirmation(detail.confirmation)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_SCOPE_REPLACE,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_replace_admin_user_scopes_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).replace_scopes,
             command=AdminUserScopeReplaceCommand(
                 actor_subject_id=principal.subject_id,
                 subject_id=subject_id,
                 scope_codes=detail.scope_codes,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_SCOPE_REPLACE,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=subject_id,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -346,26 +339,26 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
         停用管理员用户。
         """
 
-        principal = self._read_user_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserDisableRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_DISABLE,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         result = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_delete_admin_user_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).delete_user,
             command=AdminUserDeleteCommand(
                 actor_subject_id=principal.subject_id,
                 subject_id=subject_id,
                 reason=detail.reason,
             ),
+            audit_context=audit_context,
         )
         await self._accessor.read_revoke_codex_subject_agent_access_usecase(request).execute(
             subject_id=subject_id
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_DISABLE,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=subject_id,
         )
         return self._build_response(
             request=request,
@@ -385,24 +378,24 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
         启用管理员用户。
         """
 
-        principal = self._read_user_manage_principal(request)
+        principal = self._accessor.read_authenticated_principal(request)
         detail = self._read_detail(command, AdminUserEnableRequest)
+        audit_context = self._build_audit_context(
+            request=request,
+            principal=principal,
+            operation_name=AdminIdentityOperationName.USER_ENABLE,
+            target_kind=ADMIN_IDENTITY_TARGET_USER,
+        )
         snapshot = await self._accessor.read_request_execution_bridge(request).run_sync(
             execution_name=ADMIN_IDENTITY_REQUEST_EXECUTION_NAME,
-            callable_object=self._accessor.read_update_admin_user_usecase(request).execute,
+            callable_object=self._accessor.read_admin_user_service(request).update_user,
             command=AdminUserUpdateCommand(
                 actor_subject_id=principal.subject_id,
                 subject_id=subject_id,
                 username=None,
                 is_active=True,
             ),
-        )
-        self._record_identity_change(
-            request=request,
-            principal=principal,
-            operation_name=AdminIdentityOperationName.USER_ENABLE,
-            target_kind=ADMIN_IDENTITY_TARGET_USER,
-            target_id=subject_id,
+            audit_context=audit_context,
         )
         return self._build_response(
             request=request,
@@ -482,30 +475,4 @@ class AdminUserRouteCatalog(AdminIdentityRouteSupport):
             methods=[ADMIN_IDENTITY_METHOD_PUT],
             response_model=ResponseEnvelope[AdminIdentityEnvelope],
             dependencies=[Depends(self.require_identity_grant_admin)],
-        )
-
-    def _read_password_reset_principal(
-        self,
-        request: Request,
-    ) -> AuthenticatedPrincipal:
-        """
-        读取管理员密码重置权限主体。
-        """
-
-        return self._accessor.read_authorized_principal(
-            request,
-            ADMIN_IDENTITY_PASSWORD_RESET_AUTHORIZATION_REQUIREMENT,
-        )
-
-    def _read_user_manage_principal(
-        self,
-        request: Request,
-    ) -> AuthenticatedPrincipal:
-        """
-        读取管理员用户管理权限主体。
-        """
-
-        return self._accessor.read_authorized_principal(
-            request,
-            ADMIN_IDENTITY_USER_MANAGE_AUTHORIZATION_REQUIREMENT,
         )

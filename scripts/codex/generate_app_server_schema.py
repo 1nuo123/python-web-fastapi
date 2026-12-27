@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -14,9 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.cli.cli_logging import configure_cli_stderr_logging
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerApprovalResponseRequirement,
     AppServerDefaultCatalog,
@@ -33,6 +34,8 @@ from src.infrastructure.codex_agent.app_server_manifest_registry import (
     AppServerManifestRegistry,
 )
 from src.infrastructure.codex_agent.app_server_process_supervisor import CodexProcessSupport
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CODEX_EXECUTABLE: Final = "codex"
 DEFAULT_PROTOCOL_ROOT: Final = Path("protocol/codex_app_server")
@@ -119,7 +122,7 @@ class AppServerSchemaSnapshotGenerator:
                 encoding="utf-8",
             )
             os.replace(staging_release, destination)
-            logger.info("Codex App Server schema快照已发布：{}", destination)
+            logger.info("Codex App Server schema快照已发布：%s", destination)
             return destination
         finally:
             shutil.rmtree(staging_root, ignore_errors=True)
@@ -231,6 +234,7 @@ class AppServerSchemaGenerationCli:
     """schema 生成脚本入口。"""
 
     def execute(self, argv: Sequence[str] | None = None) -> int:
+        configure_cli_stderr_logging()
         parser = argparse.ArgumentParser(description="生成Codex App Server schema快照")
         parser.add_argument("--codex-bin", default=DEFAULT_CODEX_EXECUTABLE)
         parser.add_argument("--protocol-root", type=Path, default=DEFAULT_PROTOCOL_ROOT)

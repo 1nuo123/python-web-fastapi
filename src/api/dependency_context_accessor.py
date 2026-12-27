@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-from src.application.codex.read_codex_content_usecase import ReadCodexContentUsecase
-
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, cast
@@ -25,63 +23,9 @@ from src.application.admin.dispatch_admin_task_usecase import DispatchAdminTaskU
 from src.application.admin.get_admin_task_execution_record_usecase import (
     GetAdminTaskExecutionRecordUsecase,
 )
-from src.application.admin.identity.role.create_admin_role_usecase import (
-    CreateAdminRoleUsecase,
-)
-from src.application.admin.identity.role.delete_admin_role_usecase import (
-    DeleteAdminRoleUsecase,
-)
-from src.application.admin.identity.role.get_admin_role_usecase import (
-    GetAdminRoleUsecase,
-)
-from src.application.admin.identity.role.list_admin_roles_usecase import (
-    ListAdminRolesUsecase,
-)
-from src.application.admin.identity.role.replace_admin_role_scopes_usecase import (
-    ReplaceAdminRoleScopesUsecase,
-)
-from src.application.admin.identity.role.update_admin_role_usecase import (
-    UpdateAdminRoleUsecase,
-)
-from src.application.admin.identity.scope.create_admin_scope_usecase import (
-    CreateAdminScopeUsecase,
-)
-from src.application.admin.identity.scope.delete_admin_scope_usecase import (
-    DeleteAdminScopeUsecase,
-)
-from src.application.admin.identity.scope.get_admin_scope_usecase import (
-    GetAdminScopeUsecase,
-)
-from src.application.admin.identity.scope.list_admin_scopes_usecase import (
-    ListAdminScopesUsecase,
-)
-from src.application.admin.identity.scope.update_admin_scope_usecase import (
-    UpdateAdminScopeUsecase,
-)
-from src.application.admin.identity.user.create_admin_user_usecase import (
-    CreateAdminUserUsecase,
-)
-from src.application.admin.identity.user.delete_admin_user_usecase import (
-    DeleteAdminUserUsecase,
-)
-from src.application.admin.identity.user.get_admin_user_usecase import (
-    GetAdminUserUsecase,
-)
-from src.application.admin.identity.user.list_admin_users_usecase import (
-    ListAdminUsersUsecase,
-)
-from src.application.admin.identity.user.replace_admin_user_roles_usecase import (
-    ReplaceAdminUserRolesUsecase,
-)
-from src.application.admin.identity.user.replace_admin_user_scopes_usecase import (
-    ReplaceAdminUserScopesUsecase,
-)
-from src.application.admin.identity.user.reset_admin_user_password_usecase import (
-    ResetAdminUserPasswordUsecase,
-)
-from src.application.admin.identity.user.update_admin_user_usecase import (
-    UpdateAdminUserUsecase,
-)
+from src.application.admin.identity.admin_role_service import AdminRoleService
+from src.application.admin.identity.admin_scope_service import AdminScopeService
+from src.application.admin.identity.admin_user_service import AdminUserService
 from src.application.admin.list_admin_log_records_usecase import (
     ListAdminLogRecordsUsecase,
 )
@@ -111,6 +55,7 @@ from src.application.codex.list_hosts_usecase import ListCodexHostsUsecase
 from src.application.codex.list_workspaces_usecase import ListCodexWorkspacesUsecase
 from src.application.codex.manage_approval_usecase import ManageCodexApprovalUsecase
 from src.application.codex.query_threads_usecase import QueryCodexThreadsUsecase
+from src.application.codex.read_codex_content_usecase import ReadCodexContentUsecase
 from src.application.codex.read_thread_snapshot_usecase import (
     ReadCodexThreadSnapshotUsecase,
 )
@@ -186,25 +131,9 @@ class AdminRouteContext:
     get_admin_security_ip_block_usecase: GetAdminSecurityIpBlockUsecase
     release_admin_security_ip_block_usecase: ReleaseAdminSecurityIpBlockUsecase
     list_admin_audit_events_usecase: ListAdminAuditEventsUsecase
-    list_admin_scopes_usecase: ListAdminScopesUsecase
-    get_admin_scope_usecase: GetAdminScopeUsecase
-    create_admin_scope_usecase: CreateAdminScopeUsecase
-    update_admin_scope_usecase: UpdateAdminScopeUsecase
-    delete_admin_scope_usecase: DeleteAdminScopeUsecase
-    list_admin_roles_usecase: ListAdminRolesUsecase
-    get_admin_role_usecase: GetAdminRoleUsecase
-    create_admin_role_usecase: CreateAdminRoleUsecase
-    update_admin_role_usecase: UpdateAdminRoleUsecase
-    replace_admin_role_scopes_usecase: ReplaceAdminRoleScopesUsecase
-    delete_admin_role_usecase: DeleteAdminRoleUsecase
-    list_admin_users_usecase: ListAdminUsersUsecase
-    get_admin_user_usecase: GetAdminUserUsecase
-    create_admin_user_usecase: CreateAdminUserUsecase
-    update_admin_user_usecase: UpdateAdminUserUsecase
-    reset_admin_user_password_usecase: ResetAdminUserPasswordUsecase
-    replace_admin_user_roles_usecase: ReplaceAdminUserRolesUsecase
-    replace_admin_user_scopes_usecase: ReplaceAdminUserScopesUsecase
-    delete_admin_user_usecase: DeleteAdminUserUsecase
+    admin_scope_service: AdminScopeService
+    admin_role_service: AdminRoleService
+    admin_user_service: AdminUserService
 
 
 @dataclass(slots=True, frozen=True)
@@ -264,25 +193,9 @@ class RouteDependencyContext:
     get_admin_security_ip_block_usecase: GetAdminSecurityIpBlockUsecase
     release_admin_security_ip_block_usecase: ReleaseAdminSecurityIpBlockUsecase
     list_admin_audit_events_usecase: ListAdminAuditEventsUsecase
-    list_admin_scopes_usecase: ListAdminScopesUsecase
-    get_admin_scope_usecase: GetAdminScopeUsecase
-    create_admin_scope_usecase: CreateAdminScopeUsecase
-    update_admin_scope_usecase: UpdateAdminScopeUsecase
-    delete_admin_scope_usecase: DeleteAdminScopeUsecase
-    list_admin_roles_usecase: ListAdminRolesUsecase
-    get_admin_role_usecase: GetAdminRoleUsecase
-    create_admin_role_usecase: CreateAdminRoleUsecase
-    update_admin_role_usecase: UpdateAdminRoleUsecase
-    replace_admin_role_scopes_usecase: ReplaceAdminRoleScopesUsecase
-    delete_admin_role_usecase: DeleteAdminRoleUsecase
-    list_admin_users_usecase: ListAdminUsersUsecase
-    get_admin_user_usecase: GetAdminUserUsecase
-    create_admin_user_usecase: CreateAdminUserUsecase
-    update_admin_user_usecase: UpdateAdminUserUsecase
-    reset_admin_user_password_usecase: ResetAdminUserPasswordUsecase
-    replace_admin_user_roles_usecase: ReplaceAdminUserRolesUsecase
-    replace_admin_user_scopes_usecase: ReplaceAdminUserScopesUsecase
-    delete_admin_user_usecase: DeleteAdminUserUsecase
+    admin_scope_service: AdminScopeService
+    admin_role_service: AdminRoleService
+    admin_user_service: AdminUserService
     revoke_codex_subject_agent_access_usecase: RevokeCodexSubjectAgentAccessUsecase
     list_codex_hosts_usecase: ListCodexHostsUsecase
     list_codex_workspaces_usecase: ListCodexWorkspacesUsecase
@@ -346,25 +259,9 @@ class DependencyContextAccessor:
             get_admin_security_ip_block_usecase=container.get_admin_security_ip_block_usecase,
             release_admin_security_ip_block_usecase=container.release_admin_security_ip_block_usecase,
             list_admin_audit_events_usecase=container.list_admin_audit_events_usecase,
-            list_admin_scopes_usecase=container.list_admin_scopes_usecase,
-            get_admin_scope_usecase=container.get_admin_scope_usecase,
-            create_admin_scope_usecase=container.create_admin_scope_usecase,
-            update_admin_scope_usecase=container.update_admin_scope_usecase,
-            delete_admin_scope_usecase=container.delete_admin_scope_usecase,
-            list_admin_roles_usecase=container.list_admin_roles_usecase,
-            get_admin_role_usecase=container.get_admin_role_usecase,
-            create_admin_role_usecase=container.create_admin_role_usecase,
-            update_admin_role_usecase=container.update_admin_role_usecase,
-            replace_admin_role_scopes_usecase=container.replace_admin_role_scopes_usecase,
-            delete_admin_role_usecase=container.delete_admin_role_usecase,
-            list_admin_users_usecase=container.list_admin_users_usecase,
-            get_admin_user_usecase=container.get_admin_user_usecase,
-            create_admin_user_usecase=container.create_admin_user_usecase,
-            update_admin_user_usecase=container.update_admin_user_usecase,
-            reset_admin_user_password_usecase=container.reset_admin_user_password_usecase,
-            replace_admin_user_roles_usecase=container.replace_admin_user_roles_usecase,
-            replace_admin_user_scopes_usecase=container.replace_admin_user_scopes_usecase,
-            delete_admin_user_usecase=container.delete_admin_user_usecase,
+            admin_scope_service=container.admin_scope_service,
+            admin_role_service=container.admin_role_service,
+            admin_user_service=container.admin_user_service,
         )
 
     def read_codex_context(self, request: Request) -> CodexRouteContext:
@@ -435,25 +332,9 @@ class DependencyContextAccessor:
                 container.release_admin_security_ip_block_usecase
             ),
             list_admin_audit_events_usecase=(container.list_admin_audit_events_usecase),
-            list_admin_scopes_usecase=container.list_admin_scopes_usecase,
-            get_admin_scope_usecase=container.get_admin_scope_usecase,
-            create_admin_scope_usecase=container.create_admin_scope_usecase,
-            update_admin_scope_usecase=container.update_admin_scope_usecase,
-            delete_admin_scope_usecase=container.delete_admin_scope_usecase,
-            list_admin_roles_usecase=container.list_admin_roles_usecase,
-            get_admin_role_usecase=container.get_admin_role_usecase,
-            create_admin_role_usecase=container.create_admin_role_usecase,
-            update_admin_role_usecase=container.update_admin_role_usecase,
-            replace_admin_role_scopes_usecase=(container.replace_admin_role_scopes_usecase),
-            delete_admin_role_usecase=container.delete_admin_role_usecase,
-            list_admin_users_usecase=container.list_admin_users_usecase,
-            get_admin_user_usecase=container.get_admin_user_usecase,
-            create_admin_user_usecase=container.create_admin_user_usecase,
-            update_admin_user_usecase=container.update_admin_user_usecase,
-            reset_admin_user_password_usecase=(container.reset_admin_user_password_usecase),
-            replace_admin_user_roles_usecase=(container.replace_admin_user_roles_usecase),
-            replace_admin_user_scopes_usecase=(container.replace_admin_user_scopes_usecase),
-            delete_admin_user_usecase=container.delete_admin_user_usecase,
+            admin_scope_service=container.admin_scope_service,
+            admin_role_service=container.admin_role_service,
+            admin_user_service=container.admin_user_service,
             revoke_codex_subject_agent_access_usecase=(
                 container.revoke_codex_subject_agent_access_usecase
             ),
@@ -475,7 +356,7 @@ class DependencyContextAccessor:
         读取请求作用域。
         """
 
-        return request.state.request_scope
+        return cast(RequestScope, request.state.request_scope)
 
     def read_response_factory(self, request: Request) -> ResponseEnvelopeFactory:
         """
@@ -762,184 +643,29 @@ class DependencyContextAccessor:
 
         return self.read_admin_context(request).list_admin_audit_events_usecase
 
-    def read_list_admin_scopes_usecase(
+    def read_admin_scope_service(
         self,
         request: Request,
-    ) -> ListAdminScopesUsecase:
-        """
-        读取管理员 scope 列表用例。
-        """
+    ) -> AdminScopeService:
+        """读取管理员 scope 应用服务。"""
 
-        return self.read_admin_context(request).list_admin_scopes_usecase
+        return self.read_admin_context(request).admin_scope_service
 
-    def read_get_admin_scope_usecase(self, request: Request) -> GetAdminScopeUsecase:
-        """
-        读取管理员 scope 详情用例。
-        """
-
-        return self.read_admin_context(request).get_admin_scope_usecase
-
-    def read_create_admin_scope_usecase(
+    def read_admin_role_service(
         self,
         request: Request,
-    ) -> CreateAdminScopeUsecase:
-        """
-        读取管理员 scope 创建用例。
-        """
+    ) -> AdminRoleService:
+        """读取管理员角色应用服务。"""
 
-        return self.read_admin_context(request).create_admin_scope_usecase
+        return self.read_admin_context(request).admin_role_service
 
-    def read_update_admin_scope_usecase(
+    def read_admin_user_service(
         self,
         request: Request,
-    ) -> UpdateAdminScopeUsecase:
-        """
-        读取管理员 scope 更新用例。
-        """
+    ) -> AdminUserService:
+        """读取管理员用户应用服务。"""
 
-        return self.read_admin_context(request).update_admin_scope_usecase
-
-    def read_delete_admin_scope_usecase(
-        self,
-        request: Request,
-    ) -> DeleteAdminScopeUsecase:
-        """
-        读取管理员 scope 删除用例。
-        """
-
-        return self.read_admin_context(request).delete_admin_scope_usecase
-
-    def read_list_admin_roles_usecase(
-        self,
-        request: Request,
-    ) -> ListAdminRolesUsecase:
-        """
-        读取管理员角色列表用例。
-        """
-
-        return self.read_admin_context(request).list_admin_roles_usecase
-
-    def read_get_admin_role_usecase(self, request: Request) -> GetAdminRoleUsecase:
-        """
-        读取管理员角色详情用例。
-        """
-
-        return self.read_admin_context(request).get_admin_role_usecase
-
-    def read_create_admin_role_usecase(
-        self,
-        request: Request,
-    ) -> CreateAdminRoleUsecase:
-        """
-        读取管理员角色创建用例。
-        """
-
-        return self.read_admin_context(request).create_admin_role_usecase
-
-    def read_update_admin_role_usecase(
-        self,
-        request: Request,
-    ) -> UpdateAdminRoleUsecase:
-        """
-        读取管理员角色更新用例。
-        """
-
-        return self.read_admin_context(request).update_admin_role_usecase
-
-    def read_replace_admin_role_scopes_usecase(
-        self,
-        request: Request,
-    ) -> ReplaceAdminRoleScopesUsecase:
-        """
-        读取管理员角色 scope 替换用例。
-        """
-
-        return self.read_admin_context(request).replace_admin_role_scopes_usecase
-
-    def read_delete_admin_role_usecase(
-        self,
-        request: Request,
-    ) -> DeleteAdminRoleUsecase:
-        """
-        读取管理员角色删除用例。
-        """
-
-        return self.read_admin_context(request).delete_admin_role_usecase
-
-    def read_list_admin_users_usecase(
-        self,
-        request: Request,
-    ) -> ListAdminUsersUsecase:
-        """
-        读取管理员用户列表用例。
-        """
-
-        return self.read_admin_context(request).list_admin_users_usecase
-
-    def read_get_admin_user_usecase(self, request: Request) -> GetAdminUserUsecase:
-        """
-        读取管理员用户详情用例。
-        """
-
-        return self.read_admin_context(request).get_admin_user_usecase
-
-    def read_create_admin_user_usecase(
-        self,
-        request: Request,
-    ) -> CreateAdminUserUsecase:
-        """
-        读取管理员用户创建用例。
-        """
-
-        return self.read_admin_context(request).create_admin_user_usecase
-
-    def read_update_admin_user_usecase(
-        self,
-        request: Request,
-    ) -> UpdateAdminUserUsecase:
-        """
-        读取管理员用户更新用例。
-        """
-
-        return self.read_admin_context(request).update_admin_user_usecase
-
-    def read_reset_admin_user_password_usecase(
-        self,
-        request: Request,
-    ) -> ResetAdminUserPasswordUsecase:
-        """
-        读取管理员用户密码重置用例。
-        """
-
-        return self.read_admin_context(request).reset_admin_user_password_usecase
-
-    def read_replace_admin_user_roles_usecase(
-        self,
-        request: Request,
-    ) -> ReplaceAdminUserRolesUsecase:
-        """
-        读取管理员用户角色替换用例。
-        """
-
-        return self.read_admin_context(request).replace_admin_user_roles_usecase
-
-    def read_replace_admin_user_scopes_usecase(
-        self,
-        request: Request,
-    ) -> ReplaceAdminUserScopesUsecase:
-        """读取管理员用户直接 scope 替换用例。"""
-
-        return self.read_admin_context(request).replace_admin_user_scopes_usecase
-
-    def read_delete_admin_user_usecase(
-        self,
-        request: Request,
-    ) -> DeleteAdminUserUsecase:
-        """
-        读取管理员用户删除用例。
-        """
-
-        return self.read_admin_context(request).delete_admin_user_usecase
+        return self.read_admin_context(request).admin_user_service
 
     def read_revoke_codex_subject_agent_access_usecase(
         self,

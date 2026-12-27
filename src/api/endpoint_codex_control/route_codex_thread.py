@@ -2,26 +2,27 @@
 
 from __future__ import annotations
 
-from http import HTTPStatus
 from collections.abc import Awaitable, Callable
-from pydantic import BaseModel
-from typing import Annotated, Literal
+from http import HTTPStatus
+from typing import Annotated, Literal, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
+from starlette.responses import Response
 
 from src.api.dependency_context_accessor import DependencyContextAccessor
 from src.api.endpoint_codex_control.codex_query_lifecycle import (
     await_codex_query,
     bounded_codex_response,
 )
+from src.application.codex.read_codex_content_usecase import content_http_fault
 from src.core.codex_contract.agent_content_contract import (
-    CodexContentReadRequest,
     CodexContentChunk,
+    CodexContentReadRequest,
     ContentErrorCode,
 )
-from src.application.codex.read_codex_content_usecase import content_http_fault
 from src.core.codex_contract.host_contract import CodexSandboxMode
 from src.core.codex_contract.operation_contract import CodexOperationView
 from src.core.codex_contract.thread_contract import (
@@ -55,6 +56,8 @@ from src.domain.codex.codex_authorization_policy import (
     CODEX_TOOL_EXECUTION_AUTHORIZATION_REQUIREMENT,
 )
 from src.domain.codex.codex_error_code import CodexErrorCode
+
+_HistoryPayload = TypeVar("_HistoryPayload", bound=BaseModel)
 
 CODEX_THREAD_BEARER_SCHEME = HTTPBearer(auto_error=False)
 
@@ -320,7 +323,7 @@ class CodexThreadRouteCatalog:
                 le=100,
             ),
         ] = 50,
-    ) -> ResponseEnvelope[CodexThreadAuthoritySnapshot]:
+    ) -> ResponseEnvelope[CodexThreadAuthoritySnapshot] | Response:
         """从 Agent/App Server 读取 thread 正文权威 snapshot。"""
 
         if legacy_history_cursor is not None:
@@ -359,7 +362,7 @@ class CodexThreadRouteCatalog:
                 le=100,
             ),
         ] = 50,
-    ) -> ResponseEnvelope[CodexThreadHistoryPage]:
+    ) -> ResponseEnvelope[CodexThreadHistoryPage] | Response:
         """按签名边界向前读取一页历史，拒绝 offset 和跨范围游标。"""
 
         principal = self._accessor.read_authenticated_principal(request)
@@ -389,7 +392,7 @@ class CodexThreadRouteCatalog:
             Query(min_length=1, max_length=CODEX_HISTORY_ITEM_RELOAD_MAXIMUM),
         ],
         content_mode: Literal["legacy", "bounded"] = "legacy",
-    ) -> ResponseEnvelope[CodexThreadHistoryItemReload]:
+    ) -> ResponseEnvelope[CodexThreadHistoryItemReload] | Response:
         """仅按稳定 item ID 恢复当前标签页已经回收的正文，拒绝正文搜索与 offset。"""
 
         principal = self._accessor.read_authenticated_principal(request)
@@ -416,11 +419,11 @@ class CodexThreadRouteCatalog:
         content_mode: str,
         limit: int,
         message: str,
-        query: Callable[[int], Awaitable[BaseModel]],
-    ) -> ResponseEnvelope:
+        query: Callable[[int], Awaitable[_HistoryPayload]],
+    ) -> ResponseEnvelope[_HistoryPayload] | Response:
         """量取签名引用与HTTP外壳后的真实编码；缩页时重读同一边界而不丢item。"""
 
-        async def read() -> ResponseEnvelope:
+        async def read() -> ResponseEnvelope[_HistoryPayload]:
             count = limit
             budget = request.app.state.container.resource_mount.read_codex_runtime_settings().content_budgets.history_page_max_bytes
             while True:
@@ -457,7 +460,7 @@ class CodexThreadRouteCatalog:
         thread_id: str,
         item_id: str,
         body: CodexContentReadRequest,
-    ) -> ResponseEnvelope[CodexContentChunk]:
+    ) -> Response:
         principal = self._accessor.read_authenticated_principal(request)
 
         async def read() -> ResponseEnvelope[CodexContentChunk]:

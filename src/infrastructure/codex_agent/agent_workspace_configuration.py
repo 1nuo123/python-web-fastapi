@@ -167,6 +167,10 @@ class WindowsAgentWorkspaceConfiguration:
 
             supervisor = AppServerProcessSupervisor(
                 codex_binary=settings.agent.codex_binary,
+                minimum_codex_version=settings.protocol.minimum_codex_version,
+                blocked_codex_versions=frozenset(settings.protocol.blocked_codex_versions),
+                allow_experimental_api=settings.protocol.allow_experimental_api,
+                state_dir=settings.agent.state_database.parent,
                 max_line_bytes=settings.agent.max_app_server_line_bytes,
                 notification_handler=ignore,
                 request_handler=ignore,
@@ -175,7 +179,7 @@ class WindowsAgentWorkspaceConfiguration:
             )
             try:
                 handle = await supervisor.start()
-                if handle.profile is None:
+                if "workspace.settings" not in supervisor.evaluation.allowed_commands:
                     raise ValueError("本机 CLI 协议尚未通过审核，不能读取上游项目设置。")
                 resolver = ProjectExecutionSettings(self._config_path)
                 return [

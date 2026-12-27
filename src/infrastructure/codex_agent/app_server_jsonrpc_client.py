@@ -165,7 +165,11 @@ class AppServerJsonRpcClient:
         self._notification_handler = notification_handler
         self._request_handler = request_handler
         self._warning_handler = warning_handler
-        catalog = method_catalog or AppServerDefaultCatalog().build_method_catalog()
+        catalog = (
+            AppServerDefaultCatalog().build_method_catalog()
+            if method_catalog is None
+            else method_catalog
+        )
         self._method_catalog = {policy.method.value: policy for policy in catalog}
         self._write_lock = asyncio.Lock()
         self._pending: dict[JsonRpcId, asyncio.Future[JsonValue]] = {}
@@ -206,6 +210,8 @@ class AppServerJsonRpcClient:
             params,
             timeout_seconds=timeout_seconds,
         )
+        if not isinstance(result, dict) or not isinstance(result.get("userAgent"), str):
+            raise ValueError("App Server 初始化响应缺少 userAgent。")
         await self.notify("initialized", None)
         return result
 
@@ -268,7 +274,7 @@ class AppServerJsonRpcClient:
             raise ValueError("RPC超时必须大于零。")
         request_id = self._next_request_id
         self._next_request_id += 1
-        future = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[JsonValue] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         self._pending_metadata[request_id] = PendingAppServerRequest(
             method=method,

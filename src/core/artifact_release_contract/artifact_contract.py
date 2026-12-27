@@ -75,17 +75,6 @@ class ArtifactSignatureDetail(BaseModel):
     verified_at: datetime
 
 
-class TufTargetMetadata(BaseModel):
-    """已由 python-tuf 验证的 target 元数据摘要。"""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    target_path: str = Field(min_length=1, max_length=512)
-    length: int = Field(gt=0)
-    hashes: dict[str, str] = Field(min_length=1)
-    custom: dict[str, str] = Field(default_factory=dict)
-
-
 class ArtifactReleaseEnvelope(BaseModel):
     """通用制品发布公共头与强类型扩展字段。"""
 
@@ -94,7 +83,10 @@ class ArtifactReleaseEnvelope(BaseModel):
     schema_version: Literal["1.0"] = ARTIFACT_SCHEMA_VERSION
     identity: ArtifactIdentity
     signature: ArtifactSignatureDetail | None = None
-    tuf_target: TufTargetMetadata | None = None
+    url: str
+    size_bytes: int = Field(gt=0)
+    receipt: bytes
+    source_revision: str
 
 
 class ArtifactActivationRecord(BaseModel):

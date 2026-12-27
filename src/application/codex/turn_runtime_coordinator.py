@@ -128,6 +128,8 @@ class CodexTurnRuntimeCoordinator:
     ) -> tuple[CodexThreadIndexSnapshot, ...]:
         """只续租连接持有的 turn，不把连接存活记为任务实际进展。"""
 
+        if not heartbeat.app_server_instance_id:
+            return ()
         candidates = await asyncio.to_thread(
             self._list_active_turn_runtimes,
             heartbeat.host_id,

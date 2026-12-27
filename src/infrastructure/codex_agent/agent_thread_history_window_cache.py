@@ -2,25 +2,26 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import sys
-from datetime import UTC, datetime, timedelta
-from uuid import uuid4
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Final, cast
+from uuid import uuid4
 
 from pydantic import JsonValue
+
 from src.core.codex_contract.agent_content_contract import (
+    CONTENT_PREVIEW_CHARS,
     AgentContentReadRequest,
+    ContentErrorCode,
     ContentField,
     ContentReadError,
-    ContentErrorCode,
     ReadableContentDescriptor,
-    CONTENT_PREVIEW_CHARS,
 )
 
 DEFAULT_AGENT_THREAD_HISTORY_CACHE_TTL_SECONDS: Final = 5 * 60
@@ -135,6 +136,8 @@ class AgentThreadHistoryWindowCache:
             return None
         revision = hashlib.sha256(payload).hexdigest()
         for existing, entry in self._entries.items():
+            if existing.content_handle is None:
+                continue
             if (
                 existing.workspace_key,
                 existing.thread_id,
@@ -151,12 +154,13 @@ class AgentThreadHistoryWindowCache:
                     expires_at=datetime.now(UTC)
                     + timedelta(seconds=max(0, entry.expires_at_monotonic - self._clock())),
                 )
+        handle = uuid4().hex
         key = AgentThreadHistoryWindowCacheKey(
             workspace_key=workspace_key,
             thread_id=thread_id,
             item_id=item_id,
             field=field,
-            content_handle=uuid4().hex,
+            content_handle=handle,
         )
         entry = _AgentThreadHistoryWindowCacheEntry(
             payload=payload,
@@ -174,7 +178,7 @@ class AgentThreadHistoryWindowCache:
             revision=revision,
             total_bytes=len(payload),
             preview=text[:CONTENT_PREVIEW_CHARS],
-            content_ref=key.content_handle,
+            content_ref=handle,
             expires_at=datetime.now(UTC) + timedelta(seconds=self._ttl_seconds),
         )
 

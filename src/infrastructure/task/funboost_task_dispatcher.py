@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from http import HTTPStatus
-from time import time
 from uuid import uuid4
 
 from src.core.exception_contract.error_code_catalog_contract import CoreErrorCode
@@ -33,10 +32,12 @@ from src.infrastructure.task.failed_task_recorder import (
     TaskFailureRecord,
 )
 from src.infrastructure.task.funboost_task_bootstrapper import FunboostTaskBootstrapper
-from src.infrastructure.task.task_execution_store import TaskExecutionStore
+from src.infrastructure.task.task_execution_store import (
+    DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
+    TaskExecutionOutboxClaimLostError,
+    TaskExecutionStore,
+)
 from src.infrastructure.task.task_registration_registry import TaskRegistrationRegistry
-
-DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT = 0
 
 
 class FunboostTaskDispatcher(TaskDispatcher):
@@ -89,7 +90,20 @@ class FunboostTaskDispatcher(TaskDispatcher):
             backend=TaskBackend.FUNBOOST,
             queue_name=registration.detail.queue_name,
         )
-        if reserve_result.created is False:
+        claim_token = uuid4().hex
+        claimed = (
+            self._task_execution_store.try_claim_record(message.header.message_id, claim_token)
+            if reserve_result.created
+            else None
+        )
+        if claimed is None:
+            current = (
+                self._task_execution_store.read_execution_record(
+                    message.payload.job_kind, message.payload.deduplication_key
+                )
+                if reserve_result.created
+                else reserve_result.record
+            )
             return TaskDispatchResultPayload(
                 task_id=reserve_result.record.task_id,
                 job_kind=reserve_result.record.job_kind,
@@ -100,26 +114,20 @@ class FunboostTaskDispatcher(TaskDispatcher):
                 published=False,
                 worker_enabled=self._worker_enabled,
                 inline_execute_enabled=False,
-                execution_status=TaskExecutionStatus(reserve_result.record.status),
+                execution_status=TaskExecutionStatus(current.status),
                 execution_stage=TaskExecutionStage(
-                    reserve_result.record.stage or TaskExecutionStage.DISPATCH.value
+                    current.stage or TaskExecutionStage.DISPATCH.value
                 ),
-                reused_existing_record=True,
+                reused_existing_record=not reserve_result.created,
             )
         try:
             self._bootstrapper.publish(message)
         except Exception as exc:
-            self._task_execution_store.mark_failed(
-                job_kind=message.payload.job_kind,
-                deduplication_key=message.payload.deduplication_key,
-                attempt_count=DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
-                failed_at_epoch=int(time()),
-                last_error_type=type(exc).__name__,
-                last_error_message=str(exc),
-                backend=TaskBackend.FUNBOOST,
-                queue_name=registration.detail.queue_name,
-                stage=TaskExecutionStage.DISPATCH,
+            self._task_execution_store.record_publish_error(
                 message_id=message.header.message_id,
+                claim_token=claim_token,
+                attempt_count=claimed.attempt_count + 1,
+                error=exc,
             )
             record = TaskFailureRecord(
                 task_id=message.header.message_id,
@@ -143,14 +151,31 @@ class FunboostTaskDispatcher(TaskDispatcher):
                 message="Funboost 任务发布失败。",
                 detail=str(exc),
             ) from exc
-        published_record = self._task_execution_store.mark_published(
-            job_kind=message.payload.job_kind,
-            deduplication_key=message.payload.deduplication_key,
-            attempt_count=DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
-            backend=TaskBackend.FUNBOOST,
-            queue_name=registration.detail.queue_name,
-            message_id=message.header.message_id,
-        )
+        try:
+            published_record = self._task_execution_store.mark_published(
+                job_kind=message.payload.job_kind,
+                deduplication_key=message.payload.deduplication_key,
+                attempt_count=DEFAULT_TASK_EXECUTION_ATTEMPT_COUNT,
+                backend=TaskBackend.FUNBOOST,
+                queue_name=registration.detail.queue_name,
+                message_id=message.header.message_id,
+                claim_token=claim_token,
+                outbox_attempt_count=claimed.attempt_count + 1,
+            )
+        except TaskExecutionOutboxClaimLostError:
+            # 此次已成功发布。租约由其他投递者持有时，只读取权威执行结果。
+            published_record = self._task_execution_store.read_execution_record(
+                message.payload.job_kind, message.payload.deduplication_key
+            )
+        except Exception as exc:
+            self._task_execution_store.record_publish_error(
+                message_id=message.header.message_id,
+                claim_token=claim_token,
+                attempt_count=claimed.attempt_count + 1,
+                error=exc,
+                uncertain=True,
+            )
+            raise
         return TaskDispatchResultPayload(
             task_id=message.header.message_id,
             job_kind=message.payload.job_kind,
@@ -162,7 +187,9 @@ class FunboostTaskDispatcher(TaskDispatcher):
             worker_enabled=self._worker_enabled,
             inline_execute_enabled=False,
             execution_status=TaskExecutionStatus(published_record.status),
-            execution_stage=TaskExecutionStage.DISPATCH,
+            execution_stage=TaskExecutionStage(
+                published_record.stage or TaskExecutionStage.DISPATCH
+            ),
             reused_existing_record=False,
         )
 

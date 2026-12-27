@@ -3,26 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal, TypedDict
-from urllib.parse import urlsplit
 
 import rtoml
-from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
 
-from src.core.codex_contract.agent_release_manifest_contract import (
-    AGENT_RELEASE_MANIFEST_TARGET_PATH,
-    parse_agent_release_version,
+from src.cli.cli_logging import configure_cli_stderr_logging
+from src.core.artifact_release_contract.runtime_contract import (
+    DEFAULT_DOWNLOAD_HOSTS,
+    AgentReleaseBootstrapSettings,
 )
+from src.core.codex_contract.agent_release_manifest_contract import AgentReleaseChannel
 from src.infrastructure.codex_agent.agent_configuration import (
     AgentBootstrapConnectionSettings,
+    AgentBootstrapSettings,
     AgentDevelopmentBootstrapConnectionSettings,
     AgentLocalBootstrapConnectionSettings,
-    validate_public_endpoint_url,
 )
-from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class AgentBootstrapBuildCommand(BaseModel):
@@ -36,30 +39,9 @@ class AgentBootstrapBuildCommand(BaseModel):
     development_origin: str | None = None
     local_origin: str | None = None
     agent_version: str
-    expected_codex_version: str
-    app_server_schema_digest: str = Field(min_length=64, max_length=128)
-    release_enabled: bool = False
-    release_manifest_target_path: Literal["codex-agent-release.json"] = (
-        AGENT_RELEASE_MANIFEST_TARGET_PATH
-    )
-    release_repository_url: str | None = None
-    repository_host_allowlist: tuple[str, ...] = ()
-    authenticode_signer_sha256_allowlist: tuple[str, ...] = ()
-    trusted_root_file_name: str = "root.json"
-    minimum_security_version: str | None = None
-
-    @field_validator("authenticode_signer_sha256_allowlist")
-    @classmethod
-    def validate_signer_allowlist(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        """Normalize and validate release certificate fingerprints."""
-
-        normalized = tuple(value.lower() for value in values)
-        if any(
-            len(value) != 64 or any(character not in "0123456789abcdef" for character in value)
-            for value in normalized
-        ):
-            raise ValueError("Authenticode签名证书指纹必须是SHA-256十六进制。")
-        return normalized
+    minimum_codex_version: str = "0.177.3"
+    blocked_codex_versions: tuple[str, ...] = ()
+    release: AgentReleaseBootstrapSettings | None = None
 
     def build_connection_settings(
         self,
@@ -93,20 +75,20 @@ class AgentBootstrapBuildCommand(BaseModel):
                 or self.local_origin is not None
             ):
                 raise ValueError("未配置安装包不得包含服务器地址。")
-            if self.release_enabled:
+            if self.release is not None and self.release.enabled:
                 raise ValueError("未配置安装包不得启用自动更新。")
             return self
         if self.deployment_state == "local":
             if self.public_origin is not None or self.development_origin is not None:
                 raise ValueError("本地验收安装包不得包含公网origin。")
-            if self.release_enabled:
+            if self.release is not None and self.release.enabled:
                 raise ValueError("本地验收安装包不得启用自动更新。")
             self.build_connection_settings()
             return self
         if self.deployment_state == "development":
             if self.public_origin is not None or self.local_origin is not None:
                 raise ValueError("开发安装包不得包含公网或回环origin。")
-            if self.release_enabled:
+            if self.release is not None and self.release.enabled:
                 raise ValueError("开发安装包不得启用自动更新。")
             self.build_connection_settings()
             return self
@@ -115,61 +97,7 @@ class AgentBootstrapBuildCommand(BaseModel):
         if self.development_origin is not None:
             raise ValueError("正式安装包不得包含开发origin。")
         self.build_connection_settings()
-        if self.release_enabled:
-            if not all(
-                (
-                    self.release_manifest_target_path,
-                    self.release_repository_url,
-                    self.minimum_security_version,
-                )
-            ):
-                raise ValueError("启用自动更新时必须提供完整发布参数。")
-            if not self.repository_host_allowlist:
-                raise ValueError("启用自动更新时必须提供发布仓库主机allowlist。")
-            if not self.authenticode_signer_sha256_allowlist:
-                raise ValueError("启用自动更新时必须固定Authenticode签名证书指纹。")
-            if self.release_repository_url is None:
-                raise ValueError("自动更新发布地址必须使用HTTPS。")
-            validate_public_endpoint_url(
-                self.release_repository_url,
-                expected_scheme="https",
-            )
-            repository_host = urlsplit(self.release_repository_url or "").hostname
-            if repository_host is None:
-                raise ValueError("自动更新发布地址必须包含有效主机名。")
-            normalized_allowlist = tuple(
-                host.rstrip(".").lower() for host in self.repository_host_allowlist
-            )
-            if any(
-                not host or "://" in host or "/" in host or "@" in host
-                for host in normalized_allowlist
-            ):
-                raise ValueError("发布仓库allowlist只允许规范化主机名。")
-            if repository_host.rstrip(".").lower() not in normalized_allowlist:
-                raise ValueError("制品仓库主机必须存在于allowlist中。")
-            if self.minimum_security_version is not None and (
-                parse_agent_release_version(self.minimum_security_version)
-                > parse_agent_release_version(self.agent_version)
-            ):
-                raise ValueError("最低安全版本不得高于安装包Agent版本。")
         return self
-
-
-class AgentReleasePayload(TypedDict):
-    """自动更新 bootstrap 的公开配置。"""
-
-    enabled: bool
-    manifest_target_path: Literal["codex-agent-release.json"]
-    repository_url: str | None
-    repository_host_allowlist: list[str]
-    authenticode_signer_sha256_allowlist: list[str]
-    trusted_root_file_name: str
-    max_download_bytes: int
-    request_timeout_seconds: int
-    retained_versions: int
-    health_timeout_seconds: int
-    rollback_budget: int
-    minimum_security_version: str | None
 
 
 class AgentBootstrapPayload(TypedDict, total=False):
@@ -178,11 +106,11 @@ class AgentBootstrapPayload(TypedDict, total=False):
     deployment_state: Literal["configured", "development", "local", "unconfigured"]
     connection: dict[str, str]
     agent_version: str
-    expected_codex_version: str
-    app_server_schema_digest: str
+    minimum_codex_version: str
+    blocked_codex_versions: tuple[str, ...]
     default_workspace_key: str
     default_workspace_name: str
-    release: AgentReleasePayload
+    release: dict[str, object]
 
 
 class CodexAgentBootstrapBuilder:
@@ -194,32 +122,17 @@ class CodexAgentBootstrapBuilder:
         payload: AgentBootstrapPayload = {
             "deployment_state": command.deployment_state,
             "agent_version": command.agent_version,
-            "expected_codex_version": command.expected_codex_version,
-            "app_server_schema_digest": command.app_server_schema_digest,
+            "minimum_codex_version": command.minimum_codex_version,
+            "blocked_codex_versions": command.blocked_codex_versions,
             "default_workspace_key": "default",
             "default_workspace_name": "默认工作区",
         }
         if command.deployment_state != "unconfigured":
             connection = command.build_connection_settings()
             payload["connection"] = connection.model_dump(mode="json")
-        if command.release_enabled:
-            release_payload: AgentReleasePayload = {
-                "enabled": True,
-                "manifest_target_path": command.release_manifest_target_path,
-                "repository_url": command.release_repository_url,
-                "repository_host_allowlist": list(command.repository_host_allowlist),
-                "authenticode_signer_sha256_allowlist": list(
-                    command.authenticode_signer_sha256_allowlist
-                ),
-                "trusted_root_file_name": command.trusted_root_file_name,
-                "max_download_bytes": 536_870_912,
-                "request_timeout_seconds": 60,
-                "retained_versions": 2,
-                "health_timeout_seconds": 60,
-                "rollback_budget": 3,
-                "minimum_security_version": command.minimum_security_version,
-            }
-            payload["release"] = release_payload
+        if command.release is not None:
+            payload["release"] = command.release.model_dump(mode="json")
+        AgentBootstrapSettings.model_validate(payload)
         command.output.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = command.output.with_suffix(f"{command.output.suffix}.tmp")
         rtoml.dump(payload, temporary_path)
@@ -232,6 +145,7 @@ class CodexAgentBootstrapCli:
     def execute(self, argv: Sequence[str] | None = None) -> int:
         """解析发布参数并生成 bootstrap。"""
 
+        configure_cli_stderr_logging()
         parser = argparse.ArgumentParser(description="生成 Codex Remote Agent bootstrap")
         parser.add_argument("--output", required=True, type=Path)
         parser.add_argument("--unconfigured", action="store_true")
@@ -239,18 +153,20 @@ class CodexAgentBootstrapCli:
         parser.add_argument("--development-origin")
         parser.add_argument("--local-origin")
         parser.add_argument("--agent-version", required=True)
+        parser.add_argument("--minimum-codex-version", default="0.177.3")
+        parser.add_argument("--blocked-codex-version", action="append", default=[])
         parser.add_argument("--enable-release", action="store_true")
-        parser.add_argument("--release-repository-url")
-        parser.add_argument("--repository-host", action="append", default=[])
+        parser.add_argument("--channel", choices=[item.value for item in AgentReleaseChannel])
+        parser.add_argument("--catalog-url")
         parser.add_argument(
-            "--authenticode-signer-sha256",
-            action="append",
-            default=[],
+            "--trusted-release-public-keys",
+            type=Path,
+            help="JSON mapping of key IDs to raw Ed25519 public keys (base64)",
         )
-        parser.add_argument("--trusted-root-file-name", default="root.json")
-        parser.add_argument("--minimum-security-version")
+        parser.add_argument("--allowed-download-host", action="append", default=[])
+        parser.add_argument("--authenticode-signer-sha256", action="append", default=[])
+        parser.add_argument("--minimum-security-version", default="0.0.0")
         arguments = parser.parse_args(argv)
-        profile = AppServerManifestRegistry().recommended_manifest()
         deployment_state: Literal["configured", "development", "local", "unconfigured"] = (
             "configured"
         )
@@ -260,6 +176,35 @@ class CodexAgentBootstrapCli:
             deployment_state = "local"
         elif arguments.development_origin is not None:
             deployment_state = "development"
+        release = None
+        if (
+            arguments.enable_release
+            or arguments.channel
+            or arguments.catalog_url
+            or arguments.trusted_release_public_keys
+        ):
+            if not (
+                arguments.channel
+                and arguments.catalog_url
+                and arguments.trusted_release_public_keys
+            ):
+                parser.error("请同时提供发布渠道、签名目录地址和公钥集。")
+            keys = json.loads(arguments.trusted_release_public_keys.read_text("utf-8-sig"))
+            if not keys:
+                parser.error("发布公钥集不能为空。")
+            release = AgentReleaseBootstrapSettings(
+                enabled=arguments.enable_release,
+                channel=AgentReleaseChannel(arguments.channel),
+                catalog_url=arguments.catalog_url,
+                trusted_release_public_keys=keys,
+                allowed_download_hosts=tuple(
+                    arguments.allowed_download_host or DEFAULT_DOWNLOAD_HOSTS
+                ),
+                authenticode_signer_sha256_allowlist=tuple(
+                    item.lower() for item in arguments.authenticode_signer_sha256
+                ),
+                minimum_security_version=arguments.minimum_security_version,
+            )
         command = AgentBootstrapBuildCommand(
             output=arguments.output,
             deployment_state=deployment_state,
@@ -267,17 +212,12 @@ class CodexAgentBootstrapCli:
             development_origin=arguments.development_origin,
             local_origin=arguments.local_origin,
             agent_version=arguments.agent_version,
-            expected_codex_version=profile.header.codex_version,
-            app_server_schema_digest=profile.detail.json_schema_bundle_sha256,
-            release_enabled=arguments.enable_release,
-            release_repository_url=arguments.release_repository_url,
-            repository_host_allowlist=tuple(arguments.repository_host),
-            authenticode_signer_sha256_allowlist=tuple(arguments.authenticode_signer_sha256),
-            trusted_root_file_name=arguments.trusted_root_file_name,
-            minimum_security_version=arguments.minimum_security_version,
+            minimum_codex_version=arguments.minimum_codex_version,
+            blocked_codex_versions=tuple(arguments.blocked_codex_version),
+            release=release,
         )
         CodexAgentBootstrapBuilder().build(command)
-        logger.info("Agent bootstrap 已生成：{}", command.output)
+        logger.info("Agent bootstrap 已生成：%s", command.output)
         return 0
 
 

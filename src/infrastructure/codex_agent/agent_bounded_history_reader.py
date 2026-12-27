@@ -105,7 +105,10 @@ class AgentBoundedHistoryReader:
         )
         if position.strategy != "items_page":
             raise AgentHistoryWindowStaleError("上游分页能力已变化。")
-        turns: list[JsonValue] = []
+        # 每次只选中一个上游条目或一个本地产品条目，打包时再按回合归组。
+        turns: list[
+            tuple[dict[str, JsonValue], dict[str, JsonValue] | AppServerProductTimelineItem]
+        ] = []
         count = 0
         seen: set[str] = {position.model_dump_json()}
         seen_items: set[tuple[str, str]] = set()
@@ -168,14 +171,22 @@ class AgentBoundedHistoryReader:
             if self._cache.invalidation_generation != generation:
                 raise AgentHistoryWindowStaleError("读取期间历史已变化。")
             grouped: dict[str, dict[str, JsonValue]] = {}
-            for selected in reversed(turns):
-                if not isinstance(selected, dict):
-                    continue
-                identity = str(selected["id"])
+            raw_by_turn: dict[str, list[JsonValue]] = {}
+            products_by_turn: dict[str, list[JsonValue]] = {}
+            for turn_data, selected_item in reversed(turns):
+                identity = str(turn_data["id"])
                 if identity not in grouped:
-                    grouped[identity] = {**selected, "items": [], "productItems": []}
-                grouped[identity]["items"].extend(selected["items"])
-                grouped[identity]["productItems"].extend(selected.get("productItems", []))
+                    raw_by_turn[identity] = []
+                    products_by_turn[identity] = []
+                    grouped[identity] = {
+                        **turn_data,
+                        "items": raw_by_turn[identity],
+                        "productItems": products_by_turn[identity],
+                    }
+                if isinstance(selected_item, dict):
+                    raw_by_turn[identity].append(selected_item)
+                else:
+                    products_by_turn[identity].append(selected_item.model_dump(mode="json"))
             result = self._adapter.adapt_thread_read_result(
                 {
                     **metadata,
@@ -191,10 +202,7 @@ class AgentBoundedHistoryReader:
                 result.model_copy(
                     update={
                         "covered_item_ids": tuple(
-                            item["item_id"]
-                            for selected in turns
-                            if isinstance(selected, dict)
-                            for item in selected.get("productItems", [])
+                            item.item_id for _, item in turns if not isinstance(item, dict)
                         ),
                     }
                 )
@@ -229,9 +237,9 @@ class AgentBoundedHistoryReader:
                 raise ValueError("历史turn cursor未前进。")
             if data:
                 turn = data[0]
-                if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
+                if not isinstance(turn, dict) or not isinstance(turn_id := turn.get("id"), str):
                     raise ValueError("上游turn无效。")
-                turn_id = turn["id"]
+                selected: dict[str, JsonValue] | AppServerProductTimelineItem | None = None
                 local = (
                     self._timeline_store.read_history_window(
                         thread_id,
@@ -257,7 +265,6 @@ class AgentBoundedHistoryReader:
                         if position.consumed + 1 < local.total_items
                         else next_turn
                     )
-                    selected = None
                     if local.items:
                         product = local.items[0]
                         if not request.item_ids or product.item_id in request.item_ids:
@@ -280,11 +287,7 @@ class AgentBoundedHistoryReader:
                                         ).content
                                     }
                                 )
-                            selected = {
-                                **turn,
-                                "items": [],
-                                "productItems": [product.model_dump(mode="json")],
-                            }
+                            selected = product
                 else:
                     source_params = dict(params)
                     source_params.pop("itemsView")
@@ -312,7 +315,6 @@ class AgentBoundedHistoryReader:
                         if following
                         else next_turn
                     )
-                    selected = None
                     if raw_items:
                         raw_item = raw_items[0]
                         if not isinstance(raw_item, dict):
@@ -328,9 +330,9 @@ class AgentBoundedHistoryReader:
                                 thread_id=thread_id,
                                 expected_generation=generation,
                             )
-                            selected = {**turn, "items": [item]}
+                            selected = item
                 if selected is not None:
-                    turns.append(selected)
+                    turns.append((turn, selected))
                     candidate = build(after)
                     if encoded_size(candidate) > max_bytes:
                         turns.pop()
@@ -347,8 +349,8 @@ class AgentBoundedHistoryReader:
                 if encoded_size(result) > max_bytes:
                     raise ContentReadError(ContentErrorCode.MESSAGE_TOO_LARGE)
                 return result
-            identity = after.model_dump_json()
-            if identity in seen:
+            next_identity = after.model_dump_json()
+            if next_identity in seen:
                 raise ValueError("历史cursor循环。")
-            seen.add(identity)
+            seen.add(next_identity)
             position = after

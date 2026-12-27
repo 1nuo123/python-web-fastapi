@@ -99,7 +99,7 @@ Set-Location E:\python_web_fastapi\work
 powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1
 ```
 
-默认只读本机 Git 和缓存的 `origin/main`，未提交及未跟踪文件会告警。脚本核对两仓、生产密钥边界、Agent 两份 TOML 的发布字段，以及后端、前端、网关各两组 Compose 组合。按需提交本次改动并推送对应仓库的 `main`。然后执行严格预检。
+默认只读本机 Git 和缓存的 `origin/main`，未提交及未跟踪文件会告警。脚本核对两仓、生产密钥边界、按环境合并的 Agent 发布目录和六组 Compose 配置。本机预检无需生产 JWT 密钥或数据库连接串。按需提交本次改动并推送对应仓库的 `main`，然后执行严格预检。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\deploy\local-release-check.ps1 -StrictClean -WaitCi
@@ -206,19 +206,9 @@ bash deploy/production.sh status
 
 ## 7. Codex Remote 发布门禁
 
-正式对外通道要求 **Authenticode 签名、TUF 发布元数据** 和公共发布仓库的发布审批。具体要求见 [Windows Codex Remote Agent 正式发布](project_manual/04_infrastructure/codex_agent_production_release.md)。
+同步发布 Agent 时，在第 4 节的严格预检命令后加 `-VerifyCompatibility`，检查基线 Schema 和三份真实验收证据。先部署控制面与前端。生产配置应包含所选渠道的目录地址和 Ed25519 公钥集，并在出站策略中允许目录主机和实际重定向主机。生产 Compose 的 `agent_release_state` 卷保存已验证的目录和最高安全下限，重建容器时保留该卷。
 
-内部体验通道 `agent_release_distribution_mode = "internal"` 关闭自动更新。先按第 4 节发布兼容的服务端与前端，再按内部发布流程构建 MSI、`internal-release.json` 和 `SHA256SUMS.json`，公开对应版本的 GitHub Release 并复核下载摘要。随后在后端仓库同步同一份清单。
-
-```powershell
-$version = Read-Host '已发布的内部版本号，不带 v'
-.venv\Scripts\python.exe -m src.cli.sync_codex_agent_internal_release_metadata `
-  --manifest "../codex-remote-agent-releases/releases/$version/internal-release.json" `
-  --config config/runtime/codex_control_runtime/codex_control_runtime_base.toml `
-  --config config/runtime/codex_control_runtime/codex_control_runtime_production.toml
-```
-
-提交并推送元数据后重新执行第 4 节。登录后核对网站 `/api/codex/agent-release/current` 的版本、模式与摘要，以及下载页和设备连接。
+后续由本机发布脚本或受保护的手动工作流发布新版本。登录后核对网站 `/api/codex/agent-release/current` 中的版本、渠道、MSI 大小和 SHA-256。无可信目录时页面显示“暂无已验证发布”。具体步骤见 [Windows Codex Remote Agent 正式发布](project_manual/04_infrastructure/codex_agent_production_release.md)。
 
 ## 8. 故障定位
 

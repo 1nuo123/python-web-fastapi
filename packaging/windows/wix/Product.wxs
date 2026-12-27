@@ -13,7 +13,6 @@
   <?define AgentTaskRegistrationComponentGuid = "A9E6491D-E529-4510-9EF2-B3E0C265C61E" ?>
   <?define AgentTaskUnregistrationComponentGuid = "B7065B02-8D03-4C3D-8949-31F79956AACD" ?>
   <?define AgentStatePurgeComponentGuid = "206E0B42-5CB6-4474-8CF9-62B83E550E10" ?>
-  <?define AgentTrustedUpdateRootComponentGuid = "5C8908F2-770C-414A-ABFE-69196EFD2CF1" ?>
   <?define AgentDevelopmentCertificateComponentGuid = "8D9A0BF1-55ED-4779-97E2-1ACAD5F8C91D" ?>
   <?define AgentUriSchemeComponentGuid = "DD9DA50D-345F-4B99-94DF-3870D8D1AE5E" ?>
   <?define AgentShortcutsComponentGuid = "19A366AE-4D3F-4DD7-9432-008FE8674E3A" ?>
@@ -27,7 +26,6 @@
   <?define AgentTaskRegistrationComponentGuid = "7EBAD341-F420-414C-8EF9-0CB7B3B4BE6D" ?>
   <?define AgentTaskUnregistrationComponentGuid = "5D5C1686-5037-4F73-80FD-801DC17B55A8" ?>
   <?define AgentStatePurgeComponentGuid = "7D04784C-BCAE-4942-A444-1CF2CE99DE11" ?>
-  <?define AgentTrustedUpdateRootComponentGuid = "4B94F031-32F9-4654-A047-D70598F93C9E" ?>
   <?define AgentUriSchemeComponentGuid = "D14A91EB-4DD3-4FBF-87C1-44CB3D75CB13" ?>
   <?define AgentShortcutsComponentGuid = "8BB4D0F4-A07F-48BA-A09A-64C291C1D24C" ?>
   <?endif?>
@@ -81,6 +79,7 @@
     <ComponentGroup Id="AgentFiles" Directory="INSTALLFOLDER">
       <Component Id="AgentExecutable" Guid="$(var.AgentExecutableComponentGuid)">
         <File Id="AgentExecutableFile" Source="$(var.AgentSource)\codex-remote-agent.exe" />
+        <File Id="AgentExecutableReceiptFile" Source="$(var.AgentSource)\codex-remote-agent.exe.sig.json" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\$(var.AgentRegistryRoot)\Components" Name="AgentExecutable" Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -106,12 +105,7 @@
         <RegistryValue Root="HKCU" Key="Software\$(var.AgentRegistryRoot)\Components" Name="AgentDevelopmentCertificate" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <?endif?>
-      <?if $(var.IncludeTrustedRoot) = 1 ?>
-      <Component Id="AgentTrustedUpdateRoot" Guid="$(var.AgentTrustedUpdateRootComponentGuid)">
-        <File Id="AgentTrustedUpdateRootFile" Source="$(var.AgentSource)\root.json" />
-        <RegistryValue Root="HKCU" Key="Software\$(var.AgentRegistryRoot)\Components" Name="AgentTrustedUpdateRoot" Type="integer" Value="1" KeyPath="yes" />
-      </Component>
-      <?endif?>
+
     </ComponentGroup>
   </Fragment>
 

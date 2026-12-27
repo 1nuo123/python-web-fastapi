@@ -22,12 +22,7 @@ from src.api.endpoint_admin_log.contract_admin_log import (
     AdminSecurityEventListEnvelope,
     AdminSecurityEventListPayload,
 )
-from src.api.web_bundle_catalog import (
-    WebBundleProvider,
-    WebBundleProviderDetail,
-    WebBundleProviderEnvelope,
-    WebBundleProviderHeader,
-)
+from src.api.web_bundle_catalog import WebBundleProvider
 from src.application.ports.admin_log_query_port import (
     AdminLogRecordFilter,
     AdminSecurityEventFilter,
@@ -288,19 +283,12 @@ class AdminLogBundleProvider(WebBundleProvider):
 
     module_name = ApplicationModuleName.ADMIN_LOG.value
 
-    def provide(self) -> WebBundleProviderEnvelope:
+    def provide(self) -> WebBundle:
         """
-        提供管理员日志查询模块信封。
-
-        :returns: Web 模块提供者信封。
-        :rtype: WebBundleProviderEnvelope
+        提供管理员日志查询模块集合。
         """
 
-        return WebBundleProviderEnvelope(
-            header=WebBundleProviderHeader(module_name=self.module_name),
-            detail=WebBundleProviderDetail(provider_name=self.__class__.__name__),
-            bundle=WebBundle(
-                module_name=self.module_name,
-                router=AdminLogRouteCatalog().router,
-            ),
+        return WebBundle(
+            module_name=self.module_name,
+            router=AdminLogRouteCatalog().router,
         )

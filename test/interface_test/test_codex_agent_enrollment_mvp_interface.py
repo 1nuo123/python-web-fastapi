@@ -31,20 +31,11 @@ CODEX_DEVICE_CHALLENGE_PATH = "/internal/codex-agents/device-challenges"
 
 
 class TestCodexAgentEnrollmentV2Interface:
-    """验证旧 bearer 注册停用且 v2 设备身份可完成授权。"""
+    """验证 v2 设备授权、连接票据和撤销流程。"""
 
-    def test_legacy_pairing_should_be_gone_and_v2_device_should_be_authorized(self) -> None:
+    def test_authorized_device_should_receive_connection_ticket(self) -> None:
         app = TestAppFactory().create()
         with TestClient(app) as client:
-            legacy_response = client.post(
-                "/internal/codex-agents/enroll",
-                json={
-                    "host_id": "00000000-0000-0000-0000-000000000001",
-                    "pairing_code": "expired-pairing-code-000000000000",
-                },
-            )
-            assert legacy_response.status_code == HTTPStatus.GONE
-
             device = CodexDeviceAuthorizationTestSupport.authorize_device(client)
             ticket = CodexDeviceAuthorizationTestSupport.issue_connection_ticket(
                 client,

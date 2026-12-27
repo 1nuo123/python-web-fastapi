@@ -1,8 +1,11 @@
 """真实产品入口的独立业务限额和新能力关闭后的旧协议回落验收。"""
 
 import asyncio
+
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
+
+from scripts.codex.acceptance._support import websocket_endpoint
 from src.cli.run_web_server import WebServerRuntimeProjection
 
 
@@ -13,11 +16,10 @@ async def run_transport_boundaries(app, channel, browser, *, origin, context, pa
     ).websocket_max_message_bytes
     assert projected == 4194304
     assert settings.runtime.stream.detail.websocket_max_message_bytes == 65536
-    websocket_origin = origin.replace("https:", "wss:")
 
     async def rejected(endpoint, size, **kwargs):
         async with connect(
-            websocket_origin + endpoint, ssl=context, proxy=None, compression=None, **kwargs
+            websocket_endpoint(origin, endpoint), ssl=context, proxy=None, compression=None, **kwargs
         ) as ws:
             await ws.send("x" * size)
             try:
@@ -39,12 +41,12 @@ async def run_transport_boundaries(app, channel, browser, *, origin, context, pa
     await rejected("/codex/events?ticket=" + ticket, 1048577, origin="http://testserver")
     runtime = app.state.container.resource_mount.get_codex_control_runtime()
     original_settings = runtime.settings
-    old_epoch = channel._connection_epoch
+    old_epoch = channel.generation_fence.connection_epoch
     try:
         runtime.settings = runtime.settings.model_copy(update={"bounded_content_enabled": False})
         channel._active_sender.request_close(code=1012, reason="acceptance_capability_rollback")
         async with asyncio.timeout(45):
-            while channel._connection_epoch == old_epoch or not channel._connection_ready:
+            while channel.generation_fence.connection_epoch == old_epoch or not channel._connection_ready:
                 await asyncio.sleep(0.05)
         assert not channel._bounded_content
         response = await browser.get(

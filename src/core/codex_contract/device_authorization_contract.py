@@ -9,6 +9,7 @@ from typing import Annotated, Final, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+
 from src.core.codex_contract.device_key_contract import DeviceChallengeProof
 
 DEVICE_AUTHORIZATION_KIND: Final = "codex_device_authorization"

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from typing import Protocol
-from src.core.codex_contract.agent_content_contract import AgentContentBudgets
 from uuid import UUID
 
+from src.core.codex_contract.agent_content_contract import AgentContentBudgets
 from src.core.codex_contract.agent_protocol_contract import (
     CodexAgentCommand,
     CodexAgentCommandAck,

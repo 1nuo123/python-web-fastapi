@@ -1,11 +1,12 @@
 """用真实HTTPS健康路由验证业务池饱和时的隔离与503合同。"""
 
 import asyncio
-import ssl
 import threading
 import time
 
 import httpx
+
+from scripts.codex.acceptance._support import build_tls_ssl_context
 
 
 async def run_health_isolation(app, *, origin, certificate, report):
@@ -32,7 +33,7 @@ async def run_health_isolation(app, *, origin, certificate, report):
         async with asyncio.timeout(2):
             while started < worker_count:
                 await asyncio.sleep(0.01)
-        context = ssl.create_default_context(cafile=str(certificate))
+        context = build_tls_ssl_context(certificate)
         async with httpx.AsyncClient(
             base_url=origin, verify=context, trust_env=False, timeout=2
         ) as browser:

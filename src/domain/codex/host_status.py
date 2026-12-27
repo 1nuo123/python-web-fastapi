@@ -23,6 +23,7 @@ class CodexOperationStatus(StrEnum):
     PENDING = "pending"
     DISPATCHED = "dispatched"
     ACKNOWLEDGED = "acknowledged"
+    UNKNOWN = "unknown"
     COMPLETED = "completed"
     FAILED = "failed"
     TIMED_OUT = "timed_out"

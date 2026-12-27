@@ -4,6 +4,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from pydantic import JsonValue
+
 from src.application.codex.codex_content_reference import CodexContentReferenceCodec
 from src.application.codex.codex_thread_read_access import read_owned_codex_thread
 from src.application.ports.codex_agent_command_dispatch_port import CodexAgentCommandDispatchPort
@@ -111,7 +113,7 @@ class ReadCodexContentUsecase:
                 item_id=item_id,
                 field=claims.field,
             )
-            params = {"request": agent_request.model_dump(mode="json")}
+            params: dict[str, JsonValue] = {"request": agent_request.model_dump(mode="json")}
             command = CodexAgentCommand(
                 command_id=uuid4(),
                 operation_id=uuid4(),
@@ -126,7 +128,7 @@ class ReadCodexContentUsecase:
             )
             if result.outcome != "completed":
                 try:
-                    code = ContentErrorCode(result.error_code)
+                    code = ContentErrorCode(result.error_code or "")
                 except (ValueError, TypeError):
                     raise HttpFaultException(
                         status_code=502,

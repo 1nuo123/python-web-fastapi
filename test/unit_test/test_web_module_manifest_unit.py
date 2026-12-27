@@ -162,11 +162,11 @@ class TestWebModuleManifestUnit:
         验证只修改 manifest 即可发现 provider。
         """
 
-        envelopes = WebBundleCatalog(
+        bundles = WebBundleCatalog(
             manifest_entries=[self._build_manifest_entry(ApplicationModuleName.HEALTH_PROBE.value)]
-        ).list_provider_envelopes()
+        ).build()
 
-        assert [envelope.header.module_name for envelope in envelopes] == [
+        assert [str(bundle.module_name) for bundle in bundles] == [
             ApplicationModuleName.HEALTH_PROBE.value
         ]
 
@@ -221,7 +221,7 @@ class TestWebModuleManifestUnit:
         )
 
         with pytest.raises(ValueError, match="provider 导入失败"):
-            WebBundleCatalog(manifest_entries=[entry]).list_provider_envelopes()
+            WebBundleCatalog(manifest_entries=[entry]).build()
 
     def test_catalog_when_module_disabled_should_not_include_provider(self) -> None:
         """
@@ -258,7 +258,7 @@ class TestWebModuleManifestUnit:
         entry = self._build_manifest_entry(UNKNOWN_MODULE_NAME)
 
         with pytest.raises(ValueError, match="module_name 不一致"):
-            WebBundleCatalog(manifest_entries=[entry]).list_provider_envelopes()
+            WebBundleCatalog(manifest_entries=[entry]).build()
 
     def test_catalog_when_provider_route_tags_mismatch_should_fail(self) -> None:
         """
@@ -271,7 +271,7 @@ class TestWebModuleManifestUnit:
         )
 
         with pytest.raises(ValueError) as fault:
-            WebBundleCatalog(manifest_entries=[entry]).list_provider_envelopes()
+            WebBundleCatalog(manifest_entries=[entry]).build()
 
         assert str(fault.value) == PROVIDER_ROUTE_TAGS_MISMATCH_MESSAGE
 

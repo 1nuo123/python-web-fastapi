@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from src.core.cache_contract.cache_runtime_contract import CacheBackend
+from src.core.codex_contract.codex_runtime_contract import CodexRuntimeSettings
 from src.core.exception_contract.error_code_catalog_contract import CoreErrorCode
 from src.core.exception_contract.http_fault_contract import HttpFaultException
 from src.core.logging_contract.log_runtime_contract import (
@@ -31,10 +32,7 @@ from src.infrastructure.settings.parsers.module_settings_parser import (
 from src.infrastructure.settings.parsers.runtime_settings_parser import (
     RuntimeSettingsParser,
 )
-from src.infrastructure.settings.settings_mapping_merger import (
-    SettingsMappingInput,
-    SettingsMappingMerger,
-)
+from src.infrastructure.settings.settings_mapping_merger import SettingsMappingMerger
 
 if TYPE_CHECKING:
     from src.infrastructure.settings.settings_security_validator import (
@@ -93,6 +91,7 @@ from src.infrastructure.settings.raw_application_settings import (
     RawSettingsMapping,
     RawTomlContent,
     SettingsOverrideMapping,
+    SettingsTreeValue,
 )
 
 
@@ -153,6 +152,13 @@ class AppSettingsLoader:
             environment=environment,
         )
         return self._validate_settings(raw_settings)
+
+    def load_codex_file_settings(self, environment: AppEnvironment) -> CodexRuntimeSettings:
+        """Read the merged Codex file configuration for offline release checks."""
+        runtime = self._read_submapping(self._build_raw_settings(environment), RUNTIME_SECTION_KEY)
+        return CodexRuntimeSettings.model_validate(
+            self._read_submapping(runtime, CODEX_CONTROL_RUNTIME_SECTION_KEY)
+        )
 
     def load_from_mapping(
         self,
@@ -564,10 +570,8 @@ class AppSettingsLoader:
         :rtype: bool
         """
 
-        cache_settings = raw_settings.get(RUNTIME_SECTION_KEY, {}).get(
-            CACHE_RUNTIME_SECTION_KEY,
-            {},
-        )
+        runtime_settings = self._read_submapping(raw_settings, RUNTIME_SECTION_KEY)
+        cache_settings = self._read_submapping(runtime_settings, CACHE_RUNTIME_SECTION_KEY)
         return cache_settings.get(BACKEND_FIELD_KEY) == CacheBackend.REDIS.value
 
     def _should_apply_message_url_override(
@@ -583,10 +587,8 @@ class AppSettingsLoader:
         :rtype: bool
         """
 
-        message_settings = raw_settings.get(RUNTIME_SECTION_KEY, {}).get(
-            MESSAGE_RUNTIME_SECTION_KEY,
-            {},
-        )
+        runtime_settings = self._read_submapping(raw_settings, RUNTIME_SECTION_KEY)
+        message_settings = self._read_submapping(runtime_settings, MESSAGE_RUNTIME_SECTION_KEY)
         return message_settings.get(BACKEND_FIELD_KEY) == MessageBackend.RABBITMQ.value
 
     def _should_apply_stream_url_override(self, raw_settings: RawSettingsMapping) -> bool:
@@ -598,12 +600,22 @@ class AppSettingsLoader:
         :rtype: bool
         """
 
-        stream_settings = raw_settings.get(RUNTIME_SECTION_KEY, {}).get(
-            STREAM_RUNTIME_SECTION_KEY,
-            {},
-        )
-        header = stream_settings.get("header", {})
+        runtime_settings = self._read_submapping(raw_settings, RUNTIME_SECTION_KEY)
+        stream_settings = self._read_submapping(runtime_settings, STREAM_RUNTIME_SECTION_KEY)
+        header = self._read_submapping(stream_settings, "header")
         return header.get("mode") == "redis_stream_runtime"
+
+    def _read_submapping(
+        self,
+        source: Mapping[str, SettingsTreeValue],
+        key: str,
+    ) -> Mapping[str, SettingsTreeValue]:
+        """读取嵌套映射子节。"""
+
+        candidate = source.get(key)
+        if isinstance(candidate, Mapping):
+            return candidate
+        return {}
 
     def _validate_settings(self, raw_settings: RawSettingsMapping) -> ApplicationSettings:
         """
@@ -651,9 +663,10 @@ class AppSettingsLoader:
         使用分节解析器路由配置文件内容。
         """
 
+        file_mapping = dict(file_content)
         module_section = self._module_settings_parser.parse_section(
             file_path=file_path,
-            file_content=cast(dict[str, object], file_content),
+            file_content=cast(dict[str, object], file_mapping),
         )
         if module_section is not None:
             return cast(
@@ -662,14 +675,14 @@ class AppSettingsLoader:
             )
         runtime_section = self._runtime_settings_parser.parse_section(
             file_path=file_path,
-            file_content=cast(dict[str, object], file_content),
+            file_content=cast(dict[str, object], file_mapping),
         )
         if runtime_section is not None:
             return cast(
                 RawSettingsMapping,
                 self._runtime_settings_parser.extract_mapping(runtime_section),
             )
-        return RawSettingsMapping()
+        return {}
 
     def _merge_mapping(
         self,
@@ -687,13 +700,7 @@ class AppSettingsLoader:
         :rtype: RawSettingsMapping
         """
 
-        return cast(
-            RawSettingsMapping,
-            self._settings_mapping_merger.merge(
-                cast(SettingsMappingInput, base_value),
-                cast(SettingsMappingInput, override_value),
-            ),
-        )
+        return self._settings_mapping_merger.merge(base_value, override_value)
 
     def _build_security_validator(self) -> SettingsSecurityValidator:
         """

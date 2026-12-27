@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import shutil
 import socket
@@ -14,6 +13,7 @@ from pathlib import Path
 import httpx
 import psutil
 
+from scripts.codex.acceptance._support import build_acceptance_subprocess_env
 from scripts.codex.verify_compatibility_release import implementation_digest
 
 
@@ -179,28 +179,29 @@ async def run_browser_task(
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
     report.update(
-        cli_version=channel._supervisor.observed_version,
+        cli_version=channel.app_server_coordinator.supervisor.observed_version,
         implementation_digest=implementation_digest(),
         environment="Production Nuxt browser, isolated control plane, real Agent/CLI; not production proxy/database/MSI",
         browser_report=str(output),
         browser_timeout_seconds=timeout_seconds,
     )
-    environment = {
-        **os.environ,
-        "NODE_EXTRA_CA_CERTS": str(certificate),
-        "HOST": "127.0.0.1",
-        "PORT": "3329",
-        "NUXT_API_BASE_URL": origin,
-        "NUXT_PUBLIC_API_BASE_URL": "/api",
-        "NUXT_PUBLIC_CODEX_WS_BASE_URL": origin,
-        "NUXT_PUBLIC_CODEX_FEATURE_ENABLED": "true",
-        "CODEX_ACCEPTANCE_ORIGIN": "http://127.0.0.1:3329",
-        "CODEX_ACCEPTANCE_HOST_ID": str(channel._settings.agent.host_id),
-        "CODEX_ACCEPTANCE_OUTPUT": str(output),
-        "CODEX_ACCEPTANCE_TIMEOUT_SECONDS": str(timeout_seconds),
-        "CODEX_ACCEPTANCE_ACTIVATION_ONLY": str(activation_only).lower(),
-        "CODEX_ACCEPTANCE_CONTENT_THREAD": content_thread_id or "",
-    }
+    environment = build_acceptance_subprocess_env(
+        {
+            "NODE_EXTRA_CA_CERTS": str(certificate),
+            "HOST": "127.0.0.1",
+            "PORT": "3329",
+            "NUXT_API_BASE_URL": origin,
+            "NUXT_PUBLIC_API_BASE_URL": "/api",
+            "NUXT_PUBLIC_CODEX_WS_BASE_URL": origin,
+            "NUXT_PUBLIC_CODEX_FEATURE_ENABLED": "true",
+            "CODEX_ACCEPTANCE_ORIGIN": "http://127.0.0.1:3329",
+            "CODEX_ACCEPTANCE_HOST_ID": str(channel._settings.agent.host_id),
+            "CODEX_ACCEPTANCE_OUTPUT": str(output),
+            "CODEX_ACCEPTANCE_TIMEOUT_SECONDS": str(timeout_seconds),
+            "CODEX_ACCEPTANCE_ACTIVATION_ONLY": str(activation_only).lower(),
+            "CODEX_ACCEPTANCE_CONTENT_THREAD": content_thread_id or "",
+        }
+    )
     log_path = output.with_name(output.stem + "-server.log")
     browser_result = {}
     browser_process = None
@@ -208,7 +209,7 @@ async def run_browser_task(
     primary_failure = False
     created_thread_id = None
     original_result_sender = channel._send_current_result
-    native_client = channel._supervisor.handle.client
+    native_client = channel.app_server_coordinator.supervisor.handle.client
     original_notification_handler = native_client._notification_handler
     native_commands = {}
     report["agent_command_diagnostics"] = []
@@ -308,7 +309,7 @@ async def run_browser_task(
                     }
                 )
                 return
-            client = channel._supervisor.handle.client
+            client = channel.app_server_coordinator.supervisor.handle.client
             history = await read_browser_history(client, browser_result["thread_id"])
             report["authoritative_history"] = verify_browser_history(
                 browser_result, history, native_commands=native_commands
@@ -350,7 +351,7 @@ async def run_browser_task(
                 report["browser"] = browser_result
             thread_id = browser_result.get("thread_id") or created_thread_id
             if thread_id:
-                client = channel._supervisor.handle.client
+                client = channel.app_server_coordinator.supervisor.handle.client
                 try:
                     history = await read_browser_history(client, thread_id)
                     active = [

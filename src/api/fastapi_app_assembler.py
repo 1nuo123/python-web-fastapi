@@ -7,9 +7,6 @@ FastAPI 应用组合根。
 
 from __future__ import annotations
 
-from src.application.codex.read_codex_content_usecase import ReadCodexContentUsecase
-from src.application.codex.codex_content_reference import CodexContentReferenceCodec
-
 import hashlib
 import logging
 from dataclasses import dataclass
@@ -34,63 +31,9 @@ from src.application.admin.dispatch_admin_task_usecase import DispatchAdminTaskU
 from src.application.admin.get_admin_task_execution_record_usecase import (
     GetAdminTaskExecutionRecordUsecase,
 )
-from src.application.admin.identity.role.create_admin_role_usecase import (
-    CreateAdminRoleUsecase,
-)
-from src.application.admin.identity.role.delete_admin_role_usecase import (
-    DeleteAdminRoleUsecase,
-)
-from src.application.admin.identity.role.get_admin_role_usecase import (
-    GetAdminRoleUsecase,
-)
-from src.application.admin.identity.role.list_admin_roles_usecase import (
-    ListAdminRolesUsecase,
-)
-from src.application.admin.identity.role.replace_admin_role_scopes_usecase import (
-    ReplaceAdminRoleScopesUsecase,
-)
-from src.application.admin.identity.role.update_admin_role_usecase import (
-    UpdateAdminRoleUsecase,
-)
-from src.application.admin.identity.scope.create_admin_scope_usecase import (
-    CreateAdminScopeUsecase,
-)
-from src.application.admin.identity.scope.delete_admin_scope_usecase import (
-    DeleteAdminScopeUsecase,
-)
-from src.application.admin.identity.scope.get_admin_scope_usecase import (
-    GetAdminScopeUsecase,
-)
-from src.application.admin.identity.scope.list_admin_scopes_usecase import (
-    ListAdminScopesUsecase,
-)
-from src.application.admin.identity.scope.update_admin_scope_usecase import (
-    UpdateAdminScopeUsecase,
-)
-from src.application.admin.identity.user.create_admin_user_usecase import (
-    CreateAdminUserUsecase,
-)
-from src.application.admin.identity.user.delete_admin_user_usecase import (
-    DeleteAdminUserUsecase,
-)
-from src.application.admin.identity.user.get_admin_user_usecase import (
-    GetAdminUserUsecase,
-)
-from src.application.admin.identity.user.list_admin_users_usecase import (
-    ListAdminUsersUsecase,
-)
-from src.application.admin.identity.user.replace_admin_user_roles_usecase import (
-    ReplaceAdminUserRolesUsecase,
-)
-from src.application.admin.identity.user.replace_admin_user_scopes_usecase import (
-    ReplaceAdminUserScopesUsecase,
-)
-from src.application.admin.identity.user.reset_admin_user_password_usecase import (
-    ResetAdminUserPasswordUsecase,
-)
-from src.application.admin.identity.user.update_admin_user_usecase import (
-    UpdateAdminUserUsecase,
-)
+from src.application.admin.identity.admin_role_service import AdminRoleService
+from src.application.admin.identity.admin_scope_service import AdminScopeService
+from src.application.admin.identity.admin_user_service import AdminUserService
 from src.application.admin.list_admin_log_records_usecase import (
     ListAdminLogRecordsUsecase,
 )
@@ -112,6 +55,7 @@ from src.application.admin.security_protection.manage_admin_security_ip_blocks_u
     ListAdminSecurityIpBlocksUsecase,
     ReleaseAdminSecurityIpBlockUsecase,
 )
+from src.application.codex.codex_content_reference import CodexContentReferenceCodec
 from src.application.codex.execute_thread_command_usecase import (
     ExecuteCodexThreadCommandUsecase,
 )
@@ -119,6 +63,7 @@ from src.application.codex.list_hosts_usecase import ListCodexHostsUsecase
 from src.application.codex.list_workspaces_usecase import ListCodexWorkspacesUsecase
 from src.application.codex.manage_approval_usecase import ManageCodexApprovalUsecase
 from src.application.codex.query_threads_usecase import QueryCodexThreadsUsecase
+from src.application.codex.read_codex_content_usecase import ReadCodexContentUsecase
 from src.application.codex.read_thread_snapshot_usecase import (
     ReadCodexThreadSnapshotUsecase,
 )
@@ -157,7 +102,6 @@ from src.infrastructure.fastapi_exception_presenter import FastApiExceptionPrese
 from src.infrastructure.fastapi_lifespan_orchestrator import FastApiLifespanOrchestrator
 from src.infrastructure.fastapi_middleware_plan import FastApiMiddlewarePlan
 from src.infrastructure.fastapi_openapi_surface import FastApiOpenApiSurface
-from src.infrastructure.fastapi_otel_bridge import FastApiOtelBridge
 from src.infrastructure.fastapi_route_composer import FastApiRouteComposer
 from src.infrastructure.key_management.deferred_sensitive_digest_service import (
     DeferredSensitiveDigestService,
@@ -174,6 +118,9 @@ from src.infrastructure.observability.prometheus_metrics_route import (
 from src.infrastructure.orjson_document_response import OrjsonDocumentResponse
 from src.infrastructure.persistence.database_engine_factory_contract import (
     DatabaseEngineFactory,
+)
+from src.infrastructure.resource_mount.core_runtime_assembler import (
+    CoreRuntimeAssembler,
 )
 from src.infrastructure.settings.app_settings_loader import (
     AppSettingsLoader,
@@ -195,23 +142,7 @@ from src.infrastructure.streaming.deferred_stream_resources import (
 )
 from src.infrastructure.task.task_registration_registry import (
     BaseModelTaskBinding,
-    TaskRegistrationRegistry,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class TaskBindingSource:
-    """
-    任务绑定来源。
-
-    :ivar bindings: 已解析的任务绑定集合。
-    :vartype bindings: list[RegisteredTaskBinding]
-    :ivar strict: 是否按显式绑定严格校验未声明任务。
-    :vartype strict: bool
-    """
-
-    bindings: list[BaseModelTaskBinding]
-    strict: bool
 
 
 @dataclass(slots=True)
@@ -266,25 +197,9 @@ class ApplicationContainer:
     get_admin_security_ip_block_usecase: GetAdminSecurityIpBlockUsecase
     release_admin_security_ip_block_usecase: ReleaseAdminSecurityIpBlockUsecase
     list_admin_audit_events_usecase: ListAdminAuditEventsUsecase
-    list_admin_scopes_usecase: ListAdminScopesUsecase
-    get_admin_scope_usecase: GetAdminScopeUsecase
-    create_admin_scope_usecase: CreateAdminScopeUsecase
-    update_admin_scope_usecase: UpdateAdminScopeUsecase
-    delete_admin_scope_usecase: DeleteAdminScopeUsecase
-    list_admin_roles_usecase: ListAdminRolesUsecase
-    get_admin_role_usecase: GetAdminRoleUsecase
-    create_admin_role_usecase: CreateAdminRoleUsecase
-    update_admin_role_usecase: UpdateAdminRoleUsecase
-    replace_admin_role_scopes_usecase: ReplaceAdminRoleScopesUsecase
-    delete_admin_role_usecase: DeleteAdminRoleUsecase
-    list_admin_users_usecase: ListAdminUsersUsecase
-    get_admin_user_usecase: GetAdminUserUsecase
-    create_admin_user_usecase: CreateAdminUserUsecase
-    update_admin_user_usecase: UpdateAdminUserUsecase
-    reset_admin_user_password_usecase: ResetAdminUserPasswordUsecase
-    replace_admin_user_roles_usecase: ReplaceAdminUserRolesUsecase
-    replace_admin_user_scopes_usecase: ReplaceAdminUserScopesUsecase
-    delete_admin_user_usecase: DeleteAdminUserUsecase
+    admin_scope_service: AdminScopeService
+    admin_role_service: AdminRoleService
+    admin_user_service: AdminUserService
     revoke_codex_subject_agent_access_usecase: RevokeCodexSubjectAgentAccessUsecase
     list_codex_hosts_usecase: ListCodexHostsUsecase
     list_codex_workspaces_usecase: ListCodexWorkspacesUsecase
@@ -326,30 +241,27 @@ class FastApiAppAssembler:
         :raises ValueError: 当输入值或配置值不满足当前实现约束时抛出。
         """
 
-        settings_loader = AppSettingsLoader(config_root)
-        settings = self._load_settings(
-            settings_loader=settings_loader,
+        core_runtime = CoreRuntimeAssembler().assemble(
             environment=environment,
+            config_root=config_root,
             settings_overrides=settings_overrides,
-        )
-        web_bundle_catalog = self._build_web_bundle_catalog()
-        web_bundle_catalog.validate_enabled_modules(settings.app.modules.enabled)
-        logger_factory = AppLoggerFactory()
-        logger = logger_factory.build(settings)
-        settings_holder = SettingsStateHolder(current_settings=settings)
-        telemetry_bridge = FastApiOtelBridge(settings.runtime.otel)
-        resource_mount = self._build_resource_mount(
-            settings_holder=settings_holder,
-            logger=logger,
-            logger_factory=logger_factory,
-            telemetry_bridge=telemetry_bridge,
             task_bindings=task_bindings,
             task_binding_provider=task_binding_provider,
             database_engine_factory=database_engine_factory,
         )
+        settings_loader = core_runtime.settings_loader
+        settings = core_runtime.settings
+        web_bundle_catalog = self._build_web_bundle_catalog()
+        web_bundle_catalog.validate_enabled_modules(settings.app.modules.enabled)
+        logger_factory = core_runtime.logger_factory
+        logger = core_runtime.logger
+        settings_holder = core_runtime.settings_holder
+        telemetry_bridge = core_runtime.telemetry_bridge
+        resource_mount = core_runtime.resource_mount
         resource_mount.install_codex_control_runtime(
             CodexControlRuntime.build(
                 settings=settings.runtime.codex_control,
+                http_client_provider=lambda: resource_mount.get_http_client().get_client(),
                 credential_service=CodexAgentCredentialService(resource_mount),
                 control_port=resource_mount,
                 atomic_state=DeferredAtomicState(
@@ -398,7 +310,7 @@ class FastApiAppAssembler:
         self._bind_prometheus_metrics(app=app, settings=settings, resource_mount=resource_mount)
         mounted_modules = FastApiRouteComposer().compose(
             app=app,
-            bundles=web_bundle_catalog.build(),
+            bundles=web_bundle_catalog.build_enabled(settings.app.modules.enabled),
             enabled_modules=settings.app.modules.enabled,
             api_prefix=settings.runtime.web.api_prefix,
         )
@@ -445,96 +357,6 @@ class FastApiAppAssembler:
             redoc_url="/redoc" if settings.app.enable_openapi else None,
         )
 
-    def _resolve_task_bindings(
-        self,
-        *,
-        task_bindings: list[BaseModelTaskBinding] | None,
-        task_binding_provider: ApplicationTaskBindingProvider | None,
-    ) -> TaskBindingSource:
-        """
-        解析任务绑定集合。
-        """
-
-        if task_bindings is not None:
-            return TaskBindingSource(bindings=list(task_bindings), strict=True)
-        if task_binding_provider is None:
-            return TaskBindingSource(bindings=[], strict=False)
-        return TaskBindingSource(bindings=task_binding_provider.build(), strict=False)
-
-    def _register_task_bindings(
-        self,
-        *,
-        resource_mount: SharedResourceMount,
-        registration_registry: TaskRegistrationRegistry,
-        binding_source: TaskBindingSource,
-    ) -> None:
-        """
-        注册任务绑定。
-        """
-
-        for binding in binding_source.bindings:
-            if binding_source.strict:
-                resource_mount.register_task_binding(binding)
-                continue
-            if not registration_registry.is_declared_job_kind(binding.job_kind):
-                continue
-            resource_mount.register_task_binding(binding)
-
-    def _load_settings(
-        self,
-        *,
-        settings_loader: AppSettingsLoader,
-        environment: AppEnvironment | None,
-        settings_overrides: SettingsOverrideMapping | None,
-    ) -> ApplicationSettings:
-        """
-        加载应用配置。
-        """
-
-        if settings_overrides is not None:
-            if environment is None:
-                raise ValueError("使用 settings_overrides 时必须显式提供 environment。")
-            return settings_loader.load_from_mapping(
-                environment=environment,
-                overrides=settings_overrides,
-            )
-        if environment is not None:
-            return settings_loader.load_for_environment(environment)
-        return settings_loader.load()
-
-    def _build_resource_mount(
-        self,
-        *,
-        settings_holder: SettingsStateHolder,
-        logger: logging.Logger,
-        logger_factory: AppLoggerFactory,
-        telemetry_bridge: FastApiOtelBridge,
-        task_bindings: list[BaseModelTaskBinding] | None,
-        task_binding_provider: ApplicationTaskBindingProvider | None,
-        database_engine_factory: DatabaseEngineFactory | None,
-    ) -> SharedResourceMount:
-        """
-        构建共享资源挂载点。
-        """
-
-        resource_mount = SharedResourceMount(
-            settings_holder=settings_holder,
-            logger=logger,
-            logger_factory=logger_factory,
-            telemetry_bridge=telemetry_bridge,
-            database_engine_factory=database_engine_factory,
-        )
-        binding_source = self._resolve_task_bindings(
-            task_bindings=task_bindings,
-            task_binding_provider=task_binding_provider,
-        )
-        self._register_task_bindings(
-            resource_mount=resource_mount,
-            registration_registry=resource_mount.get_task_registration_registry(),
-            binding_source=binding_source,
-        )
-        return resource_mount
-
     def _build_reload_coordinator(
         self,
         *,
@@ -550,6 +372,7 @@ class FastApiAppAssembler:
         """
 
         snapshot_store = SettingsSnapshotStore()
+        resource_mount.install_settings_snapshot_store(snapshot_store)
         reload_coordinator = SettingsReloadCoordinator(
             settings_loader=settings_loader,
             settings_holder=settings_holder,
@@ -558,6 +381,8 @@ class FastApiAppAssembler:
             logger=logger,
             on_settings_applied=resource_mount.apply_settings,
             baseline_overrides=settings_overrides,
+            reload_lock=resource_mount.reload_lock,
+            codex_policy_reload_registrar=resource_mount.register_codex_policy_reload_callback,
         )
         reload_coordinator.initialize_snapshot()
         return reload_coordinator
@@ -649,61 +474,13 @@ class FastApiAppAssembler:
             list_admin_audit_events_usecase=ListAdminAuditEventsUsecase(
                 admin_audit_query_port=resource_mount,
             ),
-            list_admin_scopes_usecase=ListAdminScopesUsecase(
+            admin_scope_service=AdminScopeService(
                 admin_identity_port=resource_mount,
             ),
-            get_admin_scope_usecase=GetAdminScopeUsecase(
+            admin_role_service=AdminRoleService(
                 admin_identity_port=resource_mount,
             ),
-            create_admin_scope_usecase=CreateAdminScopeUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            update_admin_scope_usecase=UpdateAdminScopeUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            delete_admin_scope_usecase=DeleteAdminScopeUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            list_admin_roles_usecase=ListAdminRolesUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            get_admin_role_usecase=GetAdminRoleUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            create_admin_role_usecase=CreateAdminRoleUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            update_admin_role_usecase=UpdateAdminRoleUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            replace_admin_role_scopes_usecase=ReplaceAdminRoleScopesUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            delete_admin_role_usecase=DeleteAdminRoleUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            list_admin_users_usecase=ListAdminUsersUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            get_admin_user_usecase=GetAdminUserUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            create_admin_user_usecase=CreateAdminUserUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            update_admin_user_usecase=UpdateAdminUserUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            reset_admin_user_password_usecase=ResetAdminUserPasswordUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            replace_admin_user_roles_usecase=ReplaceAdminUserRolesUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            replace_admin_user_scopes_usecase=ReplaceAdminUserScopesUsecase(
-                admin_identity_port=resource_mount,
-            ),
-            delete_admin_user_usecase=DeleteAdminUserUsecase(
+            admin_user_service=AdminUserService(
                 admin_identity_port=resource_mount,
             ),
             revoke_codex_subject_agent_access_usecase=(
@@ -723,6 +500,9 @@ class FastApiAppAssembler:
             query_codex_threads_usecase=QueryCodexThreadsUsecase(control_port=resource_mount),
             execute_codex_thread_command_usecase=ExecuteCodexThreadCommandUsecase(
                 control_port=resource_mount,
+                execution_timeout_seconds=(
+                    resource_mount.read_codex_runtime_settings().agent_command_timeout_seconds
+                ),
                 dispatch_port=CodexRuntimeFacade(resource_mount.get_codex_control_runtime()),
                 event_port=CodexRuntimeFacade(resource_mount.get_codex_control_runtime()),
                 payload_cipher=CodexCommandPayloadCipherAdapter(

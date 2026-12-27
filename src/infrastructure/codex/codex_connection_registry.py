@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
+from src.core.codex_contract.agent_content_contract import AgentContentBudgets
 from src.core.codex_contract.connection_session_contract import (
     CodexConnectionFrame,
     CodexConnectionProtocolVersion,
@@ -16,14 +17,13 @@ from src.core.codex_contract.connection_session_contract import (
     CodexOutboundFrameSenderPort,
 )
 from src.domain.codex.codex_compatibility_policy import CodexCompatibilityDecision
-from src.core.codex_contract.agent_content_contract import AgentContentBudgets
 
 
 class CodexConnectionCapacityError(ConnectionError):
     """Agent 连接数达到配置上限。"""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class CodexConnectionLease:
     """绑定 host、连接代次与替换停机信号的租约。"""
 
@@ -34,7 +34,8 @@ class CodexConnectionLease:
     connected_at: datetime
     protocol_version: CodexConnectionProtocolVersion
     compatibility_decision: CodexCompatibilityDecision
-    allowed_commands: frozenset[str] | None = None
+    allowed_commands: frozenset[str] = frozenset()
+    on_policy_reload: Callable[[], Awaitable[None]] | None = None
     history_windows: bool = False
     content_budgets: AgentContentBudgets | None = None
     on_revoke: Callable[[], Awaitable[None]] | None = None
@@ -67,10 +68,11 @@ class CodexConnectionRegistry:
         sender: CodexOutboundFrameSenderPort,
         *,
         shutdown_event: asyncio.Event | None = None,
-        protocol_version: CodexConnectionProtocolVersion = CodexConnectionProtocolVersion.V1,
+        protocol_version: CodexConnectionProtocolVersion = CodexConnectionProtocolVersion.V2,
         compatibility_decision: CodexCompatibilityDecision = CodexCompatibilityDecision.COMPATIBLE,
         on_revoke: Callable[[], Awaitable[None]] | None = None,
-        allowed_commands: frozenset[str] | None = None,
+        allowed_commands: frozenset[str] = frozenset(),
+        on_policy_reload: Callable[[], Awaitable[None]] | None = None,
         history_windows: bool = False,
         content_budgets: AgentContentBudgets | None = None,
     ) -> CodexConnectionLease:
@@ -93,6 +95,7 @@ class CodexConnectionRegistry:
                 protocol_version=protocol_version,
                 compatibility_decision=compatibility_decision,
                 allowed_commands=allowed_commands,
+                on_policy_reload=on_policy_reload,
                 history_windows=history_windows,
                 content_budgets=content_budgets,
                 on_revoke=on_revoke,

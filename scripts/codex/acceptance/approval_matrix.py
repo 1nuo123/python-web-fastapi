@@ -6,12 +6,14 @@ import asyncio
 import sys
 from pathlib import Path
 from uuid import uuid4
+
 import httpx
 
+from scripts.codex.acceptance._support import async_login_browser_admin, build_tls_ssl_context
 from scripts.codex.verify_compatibility_release import (
-    implementation_digest,
-    binary_evidence,
     ACCEPTANCE_SCENARIO_VERSION,
+    binary_evidence,
+    implementation_digest,
 )
 
 
@@ -25,13 +27,13 @@ async def run_approval_matrix(
     report,
     previous_report=None,
 ):
-    client = channel._supervisor.handle.client
-    report["cli_version"] = channel._supervisor.handle.codex_version
+    client = channel.app_server_coordinator.supervisor.handle.client
+    report["cli_version"] = channel.app_server_coordinator.supervisor.handle.codex_version
     report["implementation_digest"] = implementation_digest()
     report["binary_provenance"] = binary_evidence(channel._settings.agent.codex_binary)
     report["scenario_version"] = ACCEPTANCE_SCENARIO_VERSION
     report["uncovered"] = ["Browser UI", "Public deployed network"]
-    report["schema_digest"] = channel._supervisor.handle.schema_digest
+    report["schema_digest"] = channel.app_server_coordinator.supervisor.handle.schema_digest
     report["environment"] = (
         "Windows; real CLI, product actor, TLS/WSS, approval HTTP API; isolated workspace"
     )
@@ -54,17 +56,9 @@ async def run_approval_matrix(
         ]
         report["reused_evidence_completed_at"] = previous_report.get("completed_at")
     async with httpx.AsyncClient(
-        base_url=origin, verify=str(certificate), trust_env=False, timeout=25
+        base_url=origin, verify=build_tls_ssl_context(certificate), trust_env=False, timeout=25
     ) as browser:
-        login = await browser.post(
-            "/auth/browser/token",
-            json={"username": "admin", "password": "admin"},
-            headers={"Origin": origin},
-        )
-        login.raise_for_status()
-        browser.headers.update(
-            {"Authorization": "Bearer " + login.json()["data"]["access_token"], "Origin": origin}
-        )
+        await async_login_browser_admin(browser, origin=origin)
         host_path = f"/codex/hosts/{channel._settings.agent.host_id}"
         workspaces = await browser.get(f"{host_path}/workspaces")
         workspaces.raise_for_status()
@@ -91,11 +85,7 @@ async def run_approval_matrix(
             )
             if any(item["name"] == scenario_name for item in report["scenarios"]):
                 continue
-            login = await browser.post(
-                "/auth/browser/token", json={"username": "admin", "password": "admin"}
-            )
-            login.raise_for_status()
-            browser.headers["Authorization"] = "Bearer " + login.json()["data"]["access_token"]
+            await async_login_browser_admin(browser, origin=origin)
             filename = f"approval-{decision}.txt"
             effective = await channel._project_execution.resolve("acceptance", client)
             original_request = client.request
@@ -176,14 +166,7 @@ async def run_approval_matrix(
                         response = await browser.get("/codex/approvals")
                         if response.status_code == 401:
                             browser.headers.pop("Authorization", None)
-                            login = await browser.post(
-                                "/auth/browser/token",
-                                json={"username": "admin", "password": "admin"},
-                            )
-                            login.raise_for_status()
-                            browser.headers["Authorization"] = (
-                                "Bearer " + login.json()["data"]["access_token"]
-                            )
+                            await async_login_browser_admin(browser, origin=origin)
                             response = await browser.get("/codex/approvals")
                         response.raise_for_status()
                         matches = [
@@ -233,7 +216,7 @@ async def run_approval_matrix(
                 if kind == "permissions" and decision == "accept":
                     pending = next(
                         item
-                        for item in channel._pending_approvals.values()
+                        for item in channel.approval_tracker.pending_approvals.values()
                         if item.thread_id == thread_id
                     )
                     permissions = pending.requested_permissions
@@ -299,7 +282,7 @@ async def run_approval_matrix(
                     ).strip() == "APPROVAL_ACCEPTANCE"
                 assert not any(
                     pending.thread_id == thread_id
-                    for pending in channel._pending_approvals.values()
+                    for pending in channel.approval_tracker.pending_approvals.values()
                 )
                 report["scenarios"].append(
                     {
@@ -316,5 +299,5 @@ async def run_approval_matrix(
                     )
                 except Exception:
                     pass
-                await client.request("thread/delete", {"threadId": thread_id}, timeout_seconds=15)
+                await client.request("thread/delete", {"threadId": thread_id}, timeout_seconds=60)
                 channel._execution_root_store.delete(thread_id)

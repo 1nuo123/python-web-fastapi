@@ -125,5 +125,5 @@ deny_private_networks = true
 deny_metadata_address = true
 deny_cidr_blocks = ["169.254.0.0/16"]
 deny_hostnames = ["metadata.google.internal"]
-allowed_hostnames = []
+allowed_hostnames = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
 enforce_allowed_hostnames = true

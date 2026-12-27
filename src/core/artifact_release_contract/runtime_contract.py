@@ -1,86 +1,57 @@
-"""制品发布运行时配置。"""
+"""签名发布目录、下载边界与双槽更新配置。"""
 
 from __future__ import annotations
 
-from ipaddress import ip_address
+import re
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SHA256_HEX_LENGTH = 64
+from src.core.codex_contract.agent_release_manifest_contract import (
+    AgentReleaseChannel,
+    ReleasePublicKeys,
+    ReleaseVersion,
+    Sha256,
+    validate_release_url,
+)
+
+DEFAULT_DOWNLOAD_HOSTS = (
+    "github.com",
+    "objects.githubusercontent.com",
+)
 
 
-class ArtifactReleaseRuntimeSettings(BaseModel):
-    """TUF、下载、暂存和回滚边界。"""
-
+class AgentReleaseBootstrapSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+    enabled: bool = False
+    channel: AgentReleaseChannel
+    catalog_url: Annotated[str, AfterValidator(validate_release_url)]
+    trusted_release_public_keys: ReleasePublicKeys
+    allowed_download_hosts: tuple[str, ...] = Field(default=DEFAULT_DOWNLOAD_HOSTS, min_length=1)
+    authenticode_signer_sha256_allowlist: tuple[Sha256, ...] = ()
+    max_download_bytes: int = Field(default=536870912, gt=0)
+    request_timeout_seconds: int = Field(default=60, gt=0, le=600)
+    health_timeout_seconds: int = Field(default=60, gt=0, le=600)
+    minimum_security_version: ReleaseVersion = "0.0.0"
 
-    enabled: bool = True
-    trusted_root_path: str = Field(min_length=1)
-    repository_url: str = Field(min_length=1)
-    repository_host_allowlist: tuple[str, ...] = Field(min_length=1)
-    authenticode_signer_sha256_allowlist: tuple[str, ...] = ()
-    max_download_bytes: int = Field(gt=0)
-    request_timeout_seconds: int = Field(gt=0, le=600)
-    staging_root: str = Field(min_length=1)
-    retained_versions: int = Field(ge=1, le=20)
-    health_timeout_seconds: int = Field(gt=0, le=600)
-    rollback_budget: int = Field(ge=1, le=10)
-    minimum_security_version: str | None = Field(default=None, max_length=128)
-
-    @field_validator("repository_url")
+    @field_validator("allowed_download_hosts")
     @classmethod
-    def validate_repository_url(cls, value: str) -> str:
-        """只允许 HTTPS 制品仓库。"""
-
-        normalized = value.rstrip("/")
-        parsed = urlsplit(normalized)
-        if parsed.scheme.lower() != "https" or not parsed.hostname:
-            raise ValueError("制品仓库必须使用HTTPS。")
-        if parsed.username is not None or parsed.password is not None or parsed.fragment:
-            raise ValueError("制品仓库URL不允许携带凭据或fragment。")
-        hostname = parsed.hostname.rstrip(".").lower()
-        if (
-            hostname == "localhost"
-            or hostname == "example.com"
-            or hostname.endswith(
-                (".localhost", ".local", ".example.com", ".example", ".invalid", ".test")
-            )
-        ):
-            raise ValueError("制品仓库必须使用公网主机。")
-        try:
-            address = ip_address(hostname)
-        except ValueError:
-            return normalized
-        if not address.is_global:
-            raise ValueError("制品仓库必须使用公网IP地址。")
-        return normalized
-
-    @field_validator("repository_host_allowlist")
-    @classmethod
-    def validate_repository_hosts(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        normalized = tuple(value.rstrip(".").lower() for value in values)
-        if any(not value or "://" in value or "/" in value or "@" in value for value in normalized):
-            raise ValueError("制品仓库allowlist只允许规范化主机名。")
-        return normalized
-
-    @field_validator("authenticode_signer_sha256_allowlist")
-    @classmethod
-    def validate_signer_allowlist(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        normalized = tuple(value.lower() for value in values)
-        if any(
-            len(value) != SHA256_HEX_LENGTH
-            or any(character not in "0123456789abcdef" for character in value)
-            for value in normalized
-        ):
-            raise ValueError("Authenticode签名证书指纹必须是SHA-256十六进制。")
-        return normalized
+    def validate_hosts(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        hosts = tuple(value.lower().rstrip(".") for value in values)
+        if any(not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", host) for host in hosts):
+            raise ValueError("下载白名单只允许规范化主机名。")
+        return hosts
 
     @model_validator(mode="after")
-    def validate_repository_host_membership(self) -> ArtifactReleaseRuntimeSettings:
-        hostname = urlsplit(self.repository_url).hostname
-        if hostname is None or hostname.rstrip(".").lower() not in self.repository_host_allowlist:
-            raise ValueError("制品仓库主机必须存在于allowlist中。")
-        if self.enabled and not self.authenticode_signer_sha256_allowlist:
-            raise ValueError("启用制品更新时必须固定Authenticode签名证书指纹。")
+    def validate_source(self) -> AgentReleaseBootstrapSettings:
+        if self.enabled and not self.trusted_release_public_keys:
+            raise ValueError("启用更新前必须配置 Ed25519 公钥。")
+        if urlsplit(self.catalog_url).hostname not in self.allowed_download_hosts:
+            raise ValueError("发布目录必须位于允许的下载主机。")
         return self
+
+
+class ArtifactReleaseRuntimeSettings(AgentReleaseBootstrapSettings):
+    staging_root: str = Field(min_length=1)
+    launcher_version: ReleaseVersion

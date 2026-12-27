@@ -73,7 +73,8 @@ class ListCodexHostsUsecase:
             and host.compatibility.state
             in {
                 CodexHostCompatibilityState.COMPATIBLE,
-                CodexHostCompatibilityState.READ_ONLY,
+                CodexHostCompatibilityState.ONLINE_READ_VERIFIED,
+                CodexHostCompatibilityState.CAPABILITY_DEGRADED,
             }
             else CodexHostStatus.OFFLINE.value
         )

@@ -22,14 +22,14 @@ from src.core.codex_contract.agent_connection_contract import (
     AGENT_EXECUTION_LEASE_MAX_SECONDS,
     AGENT_EXECUTION_LEASE_SECONDS,
 )
-from src.core.codex_contract.agent_history_window_contract import (
-    AgentHistoryWindowRequest,
-    AgentBoundedHistoryWindowRequest,
-)
 from src.core.codex_contract.agent_content_contract import (
     AgentContentBudgets,
     AgentContentReadRequest,
     CodexContentChunk,
+)
+from src.core.codex_contract.agent_history_window_contract import (
+    AgentBoundedHistoryWindowRequest,
+    AgentHistoryWindowRequest,
 )
 from src.core.codex_contract.agent_runtime_health_contract import AgentRuntimeStatus
 from src.core.codex_contract.app_server_product_contract import (
@@ -45,6 +45,7 @@ from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerCapabilityDetail,
     AppServerNotificationName,
 )
+from src.core.codex_contract.app_server_used_contract import CodexCompatibilityState
 from src.core.codex_contract.approval_contract import (
     CodexApprovalDisplaySummary as AgentApprovalDisplaySummary,
 )
@@ -71,6 +72,8 @@ class AgentProtocolMessageType(StrEnum):
 
     HELLO = "hello"
     HELLO_ACK = "hello_ack"
+    CONTRACT_HELLO = "contract_hello"
+    CONTRACT_HELLO_ACK = "contract_hello_ack"
     BOUNDED_HELLO = "bounded_hello"
     BOUNDED_HELLO_ACK = "bounded_hello_ack"
     HEARTBEAT = "heartbeat"
@@ -108,12 +111,11 @@ class AgentProtocolV2DetailBase(BaseModel):
     schema_version: Literal["2.0"] = AGENT_PROTOCOL_V2_SCHEMA_VERSION
 
 
-class AgentHelloV2Detail(AgentProtocolV2DetailBase):
+class AgentHelloFields(AgentProtocolV2DetailBase):
     """Agent 版本、schema 和 capability 声明。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Literal["hello"] = "hello"
     execution_lease_supported: bool = False
     lease_request_id: UUID | None = None
     agent_version: str = Field(min_length=1, max_length=64)
@@ -131,7 +133,7 @@ class AgentHelloV2Detail(AgentProtocolV2DetailBase):
     agent_event_epoch: UUID
 
     @model_validator(mode="after")
-    def validate_availability(self) -> AgentHelloV2Detail:
+    def validate_availability(self) -> AgentHelloFields:
         if self.app_server_state == "ready" and self.codex_version is None:
             raise ValueError("Ready App Server requires an observed CLI version.")
         if self.app_server_state == "unavailable" and (
@@ -141,12 +143,11 @@ class AgentHelloV2Detail(AgentProtocolV2DetailBase):
         return self
 
 
-class AgentHelloAckV2Detail(AgentProtocolV2DetailBase):
+class AgentHelloAckFields(AgentProtocolV2DetailBase):
     """控制面握手确认与累计 ACK 起点。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Literal["hello_ack"] = "hello_ack"
     connection_epoch: int = Field(ge=1)
     heartbeat_seconds: int = Field(gt=0)
     revocation_generation: int = Field(ge=0)
@@ -154,14 +155,47 @@ class AgentHelloAckV2Detail(AgentProtocolV2DetailBase):
     after_seq: int = Field(default=0, ge=0)
 
 
-class AgentBoundedHelloV2Detail(AgentHelloV2Detail):
+class AgentHelloV2Detail(AgentHelloFields):
+    kind: Literal["hello"] = "hello"
+
+
+class AgentHelloAckV2Detail(AgentHelloAckFields):
+    kind: Literal["hello_ack"] = "hello_ack"
+
+
+class AgentBoundedHelloV2Detail(AgentHelloFields):
     kind: Literal["bounded_hello"] = "bounded_hello"
     content_budgets: AgentContentBudgets
 
 
-class AgentBoundedHelloAckV2Detail(AgentHelloAckV2Detail):
+class AgentBoundedHelloAckV2Detail(AgentHelloAckFields):
     kind: Literal["bounded_hello_ack"] = "bounded_hello_ack"
     content_budgets: AgentContentBudgets
+
+
+class AgentContractEvaluationDetail(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    used_contract_digest: str = Field(pattern=SHA256_HEX_PATTERN)
+    evaluator_version: int = Field(ge=1)
+    evaluation_state: CodexCompatibilityState
+    observed_codex_version: str | None = Field(max_length=64)
+    verified_capabilities: tuple[Annotated[str, Field(max_length=128)], ...] = Field(max_length=128)
+    degradation_reasons: tuple[Annotated[str, Field(max_length=128)], ...] = Field(max_length=64)
+
+
+class AgentContractHelloV2Detail(AgentHelloFields):
+    kind: Literal["contract_hello"] = "contract_hello"
+    contract_evaluation: AgentContractEvaluationDetail
+    content_budgets: AgentContentBudgets | None = None
+
+
+class AgentContractHelloAckV2Detail(AgentHelloAckFields):
+    kind: Literal["contract_hello_ack"] = "contract_hello_ack"
+    content_budgets: AgentContentBudgets | None = None
+    minimum_codex_version: str = Field(max_length=64)
+    blocked_codex_versions: tuple[str, ...]
+    digest_trusted: bool
+    allowed_commands: tuple[str, ...]
 
 
 class AgentHeartbeatV2Detail(AgentProtocolV2DetailBase):
@@ -788,6 +822,8 @@ class AgentReplayRequestV2Detail(AgentProtocolV2DetailBase):
 
 AgentProtocolV2Detail = Annotated[
     AgentHelloV2Detail
+    | AgentContractHelloV2Detail
+    | AgentContractHelloAckV2Detail
     | AgentBoundedHelloV2Detail
     | AgentBoundedHelloAckV2Detail
     | AgentHelloAckV2Detail

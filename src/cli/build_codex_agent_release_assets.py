@@ -3,32 +3,26 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.metadata
-import shutil
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from src.core.codex_contract.agent_release_manifest_contract import (
-    AGENT_RELEASE_MANIFEST_TARGET_PATH,
-    CodexAgentReleaseManifestDetail,
-    CodexAgentReleaseManifestEnvelope,
-    CodexAgentReleaseManifestHeader,
-)
+from src.cli.cli_logging import configure_cli_stderr_logging
 from src.infrastructure.codex_agent.agent_configuration import (
     validate_public_endpoint_url,
 )
 
+logger = logging.getLogger(__name__)
+
+
 SPDX_NO_ASSERTION = "NOASSERTION"
 AGENT_COMPONENT_NAME = "codex-remote-agent"
-AGENT_TARGET_FILE_NAME = "codex-remote-agent.exe"
-AGENT_RELEASE_MANIFEST_TARGET_FILE = Path(AGENT_RELEASE_MANIFEST_TARGET_PATH)
 
 
 class CycloneDxComponent(BaseModel):
@@ -123,50 +117,15 @@ class AgentReleaseAssetsCommand(BaseModel):
 
 
 class CodexAgentReleaseAssetsBuilder:
-    """构建可审计的发布清单和两种 SBOM。"""
+    """为发布的可执行文件生成两种 SBOM。"""
 
     def build(self, command: AgentReleaseAssetsCommand) -> None:
-        """生成发布目标、清单和 SBOM。"""
+        """生成 SBOM。"""
 
         if not command.executable.is_file():
             raise FileNotFoundError("Agent可执行文件不存在。")
         published_at = datetime.now(UTC)
-        digest_sha256 = hashlib.sha256(command.executable.read_bytes()).hexdigest()
-        target_relative_path = Path(
-            AGENT_TARGET_FILE_NAME,
-            "windows",
-            "x86_64",
-            "stable",
-            command.version,
-        )
-        target_path = command.output_directory / "targets" / target_relative_path
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(command.executable, target_path)
         cdn_base_url = command.cdn_base_url.rstrip("/")
-        manifest = CodexAgentReleaseManifestEnvelope(
-            header=CodexAgentReleaseManifestHeader(),
-            detail=CodexAgentReleaseManifestDetail(
-                version=command.version,
-                digest_sha256=digest_sha256,
-                download_url=(
-                    f"{cdn_base_url}/targets/{target_relative_path.parent.as_posix()}/"
-                    f"{digest_sha256}.{target_relative_path.name}"
-                ),
-                rollout_percent=command.rollout_percent,
-                forced=False,
-                minimum_security_version=command.minimum_security_version,
-                published_at=published_at,
-            ),
-        )
-        manifest_content = manifest.model_dump_json(indent=2)
-        self._write_json(
-            command.output_directory / AGENT_RELEASE_MANIFEST_TARGET_FILE,
-            manifest_content,
-        )
-        self._write_json(
-            command.output_directory / "targets" / AGENT_RELEASE_MANIFEST_TARGET_FILE,
-            manifest_content,
-        )
         components = self._read_components(command.version)
         cyclone_dx = CycloneDxBom(
             serialNumber=f"urn:uuid:{uuid4()}",
@@ -238,6 +197,7 @@ class CodexAgentReleaseAssetsCli:
     def execute(self, argv: Sequence[str] | None = None) -> int:
         """解析参数并生成发布制品。"""
 
+        configure_cli_stderr_logging()
         parser = argparse.ArgumentParser(description="生成 Codex Remote Agent 发布制品")
         parser.add_argument("--executable", required=True, type=Path)
         parser.add_argument("--output-directory", required=True, type=Path)
@@ -255,7 +215,7 @@ class CodexAgentReleaseAssetsCli:
             rollout_percent=arguments.rollout_percent,
         )
         CodexAgentReleaseAssetsBuilder().build(command)
-        logger.info("Agent发布制品已生成：{}", command.output_directory)
+        logger.info("Agent发布制品已生成：%s", command.output_directory)
         return 0
 
 

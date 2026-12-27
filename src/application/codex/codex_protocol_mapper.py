@@ -41,6 +41,7 @@ from src.core.codex_contract.app_server_product_contract import (
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerNotificationName,
 )
+from src.core.codex_contract.app_server_used_contract import is_app_server_turn_terminal
 from src.core.codex_contract.realtime_event_contract import CodexRealtimeEventType
 from src.core.codex_contract.thread_contract import (
     CODEX_TIMELINE_ITEM_SCHEMA_VERSION,
@@ -169,6 +170,8 @@ class CodexProtocolMapper:
             turn_payload = self.to_turn(turn, thread_id)
             turn_id = cast(str, turn_payload["turn_id"])
             event_type = self._turn_event_type(method, cast(str, turn_payload["status"]))
+            if event_type == CodexRealtimeEventType.PROTOCOL_WARNING:
+                return self._warning(event, "上游回合状态待核对。")
             return self._event(
                 event,
                 workspace_id,
@@ -355,6 +358,8 @@ class CodexProtocolMapper:
             )
         if isinstance(detail, AgentTurnChangedEventDetail):
             event_type = self._turn_event_type(detail.method.value, detail.status)
+            if event_type == CodexRealtimeEventType.PROTOCOL_WARNING:
+                return self._warning(event, "上游回合状态待核对。")
             return self._event(
                 event,
                 workspace_id,
@@ -700,6 +705,16 @@ class CodexProtocolMapper:
                 "schema_version": CODEX_TIMELINE_ITEM_SCHEMA_VERSION,
                 "text": self._bounded(str(item.get("text") or ""), MAX_PRODUCT_TEXT_CHARS),
             }
+        elif item_type == "notice":
+            label = self._string(item, "label")
+            if label is None:
+                return None
+            detail = {
+                "kind": "notice",
+                "schema_version": CODEX_TIMELINE_ITEM_SCHEMA_VERSION,
+                "label": "推理摘要" if label == "reasoning" else label[:64],
+                "text": self._bounded(str(item.get("text") or ""), MAX_PRODUCT_TEXT_CHARS),
+            }
         elif item_type == "reasoning":
             summaries = item.get("summary")
             text = (
@@ -901,7 +916,7 @@ class CodexProtocolMapper:
                     item,
                     thread_id=snapshot.thread.thread_id,
                     turn_id=turn.turn_id,
-                    completed=turn.status in {"completed", "failed", "interrupted", "cancelled"},
+                    completed=is_app_server_turn_terminal(turn.status),
                 )
                 for item in turn.items
             )
@@ -950,7 +965,9 @@ class CodexProtocolMapper:
     def _turn_event_type(self, method: str, status: str) -> CodexRealtimeEventType:
         if method == "turn/started":
             return CodexRealtimeEventType.TURN_STARTED
-        if status == "failed":
+        if not is_app_server_turn_terminal(status):
+            return CodexRealtimeEventType.PROTOCOL_WARNING
+        if status in {"failed", "systemError"}:
             return CodexRealtimeEventType.TURN_FAILED
         if status in {"interrupted", "cancelled"}:
             return CodexRealtimeEventType.TURN_INTERRUPTED

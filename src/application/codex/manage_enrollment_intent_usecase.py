@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import secrets
 import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from urllib.parse import quote

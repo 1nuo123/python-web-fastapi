@@ -10,8 +10,10 @@ from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-CODEX_CONNECTION_SCHEMA_VERSION: Final = "1.0"
+CODEX_CONNECTION_SCHEMA_VERSION: Final = "2.0"
 CODEX_CONNECTION_FRAME_KIND: Final = "codex_connection_frame"
+CODEX_CONTRACT_EVALUATION_SUBPROTOCOL: Final = "codex-agent.v2.contract"
+CODEX_BOUNDED_CONTRACT_SUBPROTOCOL: Final = "codex-agent.v2.contract-bounded"
 CODEX_HISTORY_WINDOW_SUBPROTOCOL: Final = "codex-agent.v2.history-window"
 CODEX_BOUNDED_CONTENT_SUBPROTOCOL: Final = "codex-agent.v2.bounded-content"
 CODEX_LEASE_CONTINUITY_SUBPROTOCOL: Final = "codex-agent.v2.lease-continuity"
@@ -70,7 +72,6 @@ class CodexConnectionShutdown(asyncio.Event):
 class CodexConnectionProtocolVersion(StrEnum):
     """长期连接可协商的产品协议版本。"""
 
-    V1 = "1.0"
     V2 = "2.0"
 
 
@@ -80,7 +81,7 @@ class CodexConnectionFrame(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["codex_connection_frame"] = CODEX_CONNECTION_FRAME_KIND
-    schema_version: Literal["1.0", "2.0"] = CODEX_CONNECTION_SCHEMA_VERSION
+    schema_version: Literal["2.0"] = CODEX_CONNECTION_SCHEMA_VERSION
     message_id: str = Field(min_length=1)
     message_type: str = Field(min_length=1)
     payload: dict[str, JsonValue] = Field(default_factory=dict)

@@ -10,8 +10,7 @@ from pathlib import Path
 
 import rtoml
 
-ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[4]))
 from scripts.codex.autotuner.connection.evaluate import evaluate
 from scripts.codex.autotuner.connection.report import source_digest, write_report
 from scripts.codex.verify_compatibility_release import implementation_digest

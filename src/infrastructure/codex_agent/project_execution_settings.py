@@ -3,29 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import tomllib
 from pathlib import Path
 
 import portalocker
-import tomllib
 from pydantic import JsonValue
 
+from src.core.codex_contract.host_contract import CodexSandboxMode
 from src.core.codex_contract.workspace_contract import (
     CodexWorkspaceExecutionPreferences,
     ProjectExecutionOverrides,
     ProjectExecutionSettingsApply,
     ProjectSandboxWriteOptions,
 )
-from src.core.codex_contract.host_contract import CodexSandboxMode
-from src.infrastructure.codex_agent.agent_configuration import (
-    CodexHostAgentSettings,
-    AgentWorkspaceSettings,
-)
 from src.infrastructure.codex_agent.agent_config_store import AgentConfigStore
-from src.infrastructure.codex_agent.windows_dpapi_device_key_store import (
-    WindowsCurrentUserAclEnforcer,
+from src.infrastructure.codex_agent.agent_configuration import (
+    AgentWorkspaceSettings,
+    CodexHostAgentSettings,
 )
 from src.infrastructure.codex_agent.app_server_jsonrpc_client import AppServerJsonRpcClient
 from src.infrastructure.codex_agent.app_server_model_catalog import read_model_catalog
+from src.infrastructure.codex_agent.windows_dpapi_device_key_store import (
+    WindowsCurrentUserAclEnforcer,
+)
 
 
 class ProjectExecutionSettings:
@@ -68,11 +68,11 @@ class ProjectExecutionSettings:
             "config/read", {"cwd": str(workspace.root), "includeLayers": False}, timeout_seconds=10
         )
         requirements_response = await client.request(
-            "configRequirements/read", {}, timeout_seconds=10
+            "configRequirements/read", None, timeout_seconds=10
         )
-        if not isinstance(response, dict) or not isinstance(response.get("config"), dict):
+        config = response.get("config") if isinstance(response, dict) else None
+        if not isinstance(config, dict):
             raise ValueError("无法读取当前项目的本机有效配置。")
-        config = response["config"]
         requirements = (
             requirements_response.get("requirements")
             if isinstance(requirements_response, dict)
@@ -112,9 +112,11 @@ class ProjectExecutionSettings:
                 "untrusted",
             )
         else:
-            sandbox, approval = config.get("sandbox_mode"), config.get("approval_policy")
-            if sandbox is None or approval is None:
+            sandbox_mode = config.get("sandbox_mode")
+            approval_policy = config.get("approval_policy")
+            if not isinstance(sandbox_mode, str) or not isinstance(approval_policy, str):
                 raise ValueError("本机有效权限基线未返回，不能猜测继承设置。")
+            sandbox, approval = sandbox_mode, approval_policy
         if not workspace.allow_write and sandbox != "read-only":
             raise PermissionError("本机项目只读限制与请求权限冲突。")
         if isinstance(requirements, dict):

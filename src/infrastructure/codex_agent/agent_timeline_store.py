@@ -13,6 +13,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 
 from src.core.codex_contract.app_server_product_contract import (
+    AppServerCommandItem,
     AppServerDiffChangedDetail,
     AppServerDiffItem,
     AppServerItemChangedDetail,
@@ -25,9 +26,11 @@ from src.core.codex_contract.app_server_product_contract import (
     AppServerThreadReadProductResult,
     AppServerTurnChangedDetail,
 )
+from src.infrastructure.codex_agent.agent_app_server_coordinator import (
+    is_app_server_turn_terminal,
+)
 
-_ITEM = TypeAdapter(AppServerProductTimelineItem)
-_TERMINAL = {"completed", "failed", "interrupted", "cancelled", "systemError"}
+_ITEM: TypeAdapter[AppServerProductTimelineItem] = TypeAdapter(AppServerProductTimelineItem)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +73,7 @@ class AgentTimelineStore:
 
     def capture(self, detail: AppServerProductNotificationDetail) -> None:
         if isinstance(detail, (AppServerPlanChangedDetail, AppServerDiffChangedDetail)):
-            item = (
+            summary_item = (
                 AppServerPlanItem(
                     item_id=f"plan-{detail.turn_id}",
                     explanation=detail.explanation or "",
@@ -85,12 +88,12 @@ class AgentTimelineStore:
                 AppServerItemChangedDetail(
                     thread_id=detail.thread_id,
                     turn_id=detail.turn_id,
-                    item=item,
+                    item=summary_item,
                     status="completed",
                 )
             )
         elif isinstance(detail, AppServerTurnChangedDetail):
-            if detail.status not in _TERMINAL:
+            if not is_app_server_turn_terminal(detail.status):
                 self._db.execute(
                     "INSERT OR IGNORE INTO timeline_turn(thread,turn,instance,updated) VALUES(?,?,?,?)",
                     (detail.thread_id, detail.turn_id, self._instance, time.time()),
@@ -98,7 +101,10 @@ class AgentTimelineStore:
             else:
                 for key, item in tuple(self._streaming.items()):
                     if key[:2] == (detail.thread_id, detail.turn_id):
-                        if item.kind in {"command", "diff"} and item.status == "inProgress":
+                        if (
+                            isinstance(item, (AppServerCommandItem, AppServerDiffItem))
+                            and item.status == "inProgress"
+                        ):
                             item = item.model_copy(update={"status": "failed"})
                         self._db.execute(
                             "UPDATE timeline_item SET payload=? WHERE thread=? AND turn=? AND item=?",
@@ -139,12 +145,12 @@ class AgentTimelineStore:
                     )
         elif isinstance(detail, AppServerItemDeltaDetail):
             key = (detail.thread_id, detail.turn_id, detail.item_id)
-            item = self._streaming.get(key)
-            if item is not None:
-                field = "output" if item.kind == "command" else "text"
-                current = getattr(item, field, None)
+            streaming_item = self._streaming.get(key)
+            if streaming_item is not None:
+                field = "output" if streaming_item.kind == "command" else "text"
+                current = getattr(streaming_item, field, None)
                 if isinstance(current, str):
-                    self._streaming[key] = item.model_copy(
+                    self._streaming[key] = streaming_item.model_copy(
                         update={field: (current + detail.delta)[-1_048_576:]}
                     )
 
@@ -209,7 +215,8 @@ class AgentTimelineStore:
                 (thread_id, turn.turn_id),
             ).fetchone()
             covered = record is not None and (
-                bool(record[1]) or (record[0] == self._instance and turn.status not in _TERMINAL)
+                bool(record[1])
+                or (record[0] == self._instance and not is_app_server_turn_terminal(turn.status))
             )
             if covered:
                 items = tuple(

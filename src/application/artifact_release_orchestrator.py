@@ -11,6 +11,8 @@ from src.application.ports.artifact_release_port import (
     ArtifactVerifierPort,
 )
 from src.core.artifact_release_contract.artifact_contract import (
+    ArtifactActivationRecord,
+    ArtifactActivationState,
     ArtifactIdentity,
     ArtifactReleaseResult,
     ArtifactReleaseStep,
@@ -18,7 +20,7 @@ from src.core.artifact_release_contract.artifact_contract import (
 
 
 class ArtifactReleaseOrchestrator:
-    """按 resolve/download/verify/stage/activate/health/commit 顺序发布。"""
+    """按 resolve/download/stage/verify/health/commit 顺序发布。"""
 
     def __init__(
         self,
@@ -42,40 +44,45 @@ class ArtifactReleaseOrchestrator:
         target_url: str,
         health_check: ArtifactHealthCallback,
     ) -> ArtifactReleaseResult:
-        """执行一次发布；健康门失败时恢复 last-known-good。"""
+        """健康门通过前不修改当前指针。清理仅触及本次独占的暂存目录。"""
 
         completed: list[ArtifactReleaseStep] = []
-        envelope = await self._catalog.resolve(identity)
-        completed.append(ArtifactReleaseStep.RESOLVE)
-        content = await self._downloader.download(envelope, target_url)
-        completed.append(ArtifactReleaseStep.DOWNLOAD)
-        await self._verifier.verify(envelope, content)
-        completed.append(ArtifactReleaseStep.VERIFY)
-        staged_path = await self._staging.stage(identity, content)
-        completed.append(ArtifactReleaseStep.STAGE)
-        record = await self._activation.activate(identity, staged_path)
-        completed.append(ArtifactReleaseStep.ACTIVATE)
+        staged = None
         try:
-            healthy = await health_check(record)
-        except Exception:
-            await self._activation.rollback(record)
-            completed.append(ArtifactReleaseStep.ROLLBACK)
-            raise
-        if not healthy:
-            rolled_back = await self._activation.rollback(record)
-            completed.append(ArtifactReleaseStep.ROLLBACK)
-            return ArtifactReleaseResult(
-                identity=identity,
-                completed_steps=tuple(completed),
-                activation=rolled_back,
-                rollback_performed=True,
-                failure_code="artifact.health_failed",
+            envelope = await self._catalog.resolve(identity)
+            completed.append(ArtifactReleaseStep.RESOLVE)
+            content = await self._downloader.download(envelope, target_url)
+            completed.append(ArtifactReleaseStep.DOWNLOAD)
+            staged = await self._staging.stage(envelope, content)
+            completed.append(ArtifactReleaseStep.STAGE)
+            verified = await self._verifier.verify(envelope, content)
+            if (
+                verified.identity != identity
+                or not verified.digest_verified
+                or not verified.signature_verified
+            ):
+                raise ValueError("artifact.verification_failed")
+            completed.append(ArtifactReleaseStep.VERIFY)
+            record = ArtifactActivationRecord(
+                identity=identity, state=ArtifactActivationState.STAGED, staged_path=staged
             )
-        completed.append(ArtifactReleaseStep.HEALTH)
-        committed = await self._activation.commit(record)
-        completed.append(ArtifactReleaseStep.COMMIT)
-        return ArtifactReleaseResult(
-            identity=identity,
-            completed_steps=tuple(completed),
-            activation=committed,
-        )
+            if not await health_check(record):
+                return ArtifactReleaseResult(
+                    identity=identity,
+                    completed_steps=tuple(completed),
+                    activation=record.model_copy(update={"state": ArtifactActivationState.FAILED}),
+                    rollback_performed=False,
+                    failure_code="artifact.health_failed",
+                )
+            completed.append(ArtifactReleaseStep.HEALTH)
+            committed = await self._activation.commit(record)
+            completed.append(ArtifactReleaseStep.COMMIT)
+            return ArtifactReleaseResult(
+                identity=identity, completed_steps=tuple(completed), activation=committed
+            )
+        except BaseException:
+            # Cancellation must propagate, including after the atomic commit.
+            raise
+        finally:
+            if staged is not None:
+                await self._staging.cleanup(staged)

@@ -7,17 +7,18 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from uuid import UUID
 
+from src.application.codex.operation_settlement import settle_operation
 from src.application.ports.codex_agent_revocation_signal_port import (
     CodexAgentRevocationSignalPort,
 )
 from src.application.ports.codex_control_port import CodexControlPort
 from src.application.ports.step_up_grant_port import StepUpGrantPort
 from src.core.auth_contract.step_up_grant_contract import StepUpGrantPurpose
-from src.core.codex_contract.host_contract import CodexHostSnapshot
 from src.core.codex_contract.approval_contract import CodexApprovalState
-from src.core.codex_contract.command_outbox_contract import CodexCommandOutboxState
+from src.core.codex_contract.host_contract import CodexHostSnapshot
 from src.core.exception_contract.http_fault_contract import HttpFaultException
 from src.domain.codex.codex_error_code import CodexErrorCode
+from src.domain.codex.host_status import CodexOperationStatus
 
 
 class RenameCodexHostUsecase:
@@ -182,33 +183,18 @@ class RevokeCodexHostUsecase:
                         )
                     )
             operations = self._control_port.create_codex_operation_repository(session)
-            outbox = self._control_port.create_codex_command_outbox_repository(session)
             for operation in operations.list_pending_by_host(
-                host_id, ["pending", "dispatched", "acknowledged", "timed_out", "unknown"]
+                host_id, ["pending", "dispatched", "acknowledged", "timed_out"]
             ):
-                operations.save(
-                    operation.model_copy(
-                        update={
-                            "status": "cancelled",
-                            "error_code": "host_revoked",
-                            "completed_at": now,
-                            "updated_at": now,
-                        }
-                    )
+                # 只有未派发的操作可取消；其余不能凭撤销主机推断上游结果。
+                target = (
+                    CodexOperationStatus.CANCELLED
+                    if operation.status == CodexOperationStatus.PENDING
+                    else CodexOperationStatus.UNKNOWN
                 )
-                command = outbox.get_by_command_id(operation.command_id)
-                if command is not None:
-                    outbox.save(
-                        command.model_copy(
-                            update={
-                                "state": CodexCommandOutboxState.FAILED,
-                                "last_error_code": "host_revoked",
-                                "completed_at": now,
-                                "updated_at": now,
-                                "version": command.version + 1,
-                            }
-                        )
-                    )
+                settle_operation(
+                    self._control_port, session, operation, target, now, error_code="host_revoked"
+                )
             unit_of_work.commit()
             return revoked
         except BaseException:

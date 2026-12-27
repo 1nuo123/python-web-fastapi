@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Validates dual-repository Git state, production secret boundaries, production Docker Compose overlays,
-  and Codex Agent release TOML parity. Optionally verifies or waits for GitHub Actions `production-image.yml`
+  and Codex Agent release catalog settings. Optionally verifies or waits for GitHub Actions `production-image.yml`
   runs matching the exact backend and frontend HEAD commit SHAs (works with built-in PowerShell REST calls or `gh`).
   -StrictClean and -WaitCi reject tracked changes and untracked files. Offline checks use cached origin/main.
   -CheckCi queries once. -WaitCi shares one timeout across both builds. Both require GitHub main to match HEAD.
@@ -204,7 +204,7 @@ Write-Host "=== 1. Dual-Repository Git Preflight ==="
 $BackendSha = Inspect-GitRepository -Label "Backend (work)" -RootPath $BackendRoot -RepoSlug $BackendRepo
 $FrontendSha = Inspect-GitRepository -Label "Frontend (typescript-web-nuxt)" -RootPath $FrontendRoot -RepoSlug $FrontendRepo
 
-Write-Host "`n=== 2. Production Secret Boundary & Agent Metadata Parity ==="
+Write-Host "`n=== 2. Production Secret Boundary & Agent Release Catalog ==="
 $PythonExe = Resolve-PythonExecutable -RepoRoot $BackendRoot
 Push-Location -LiteralPath $BackendRoot
 try {
@@ -213,43 +213,27 @@ try {
     Write-CheckFail "Production secret boundary check failed."
   }
 
-  # Parse actual [runtime] values with the project's Python 3.11+ standard library.
-  $agentVersion = @'
-from pathlib import Path
-import tomllib
-
-folder = Path('config/runtime/codex_control_runtime')
-required = {
-    'version', 'distribution_mode', 'artifact_sha256', 'download_url', 'manifest_url',
-    'minimum_security_version', 'available', 'source_repository', 'source_revision', 'source_dirty',
-}
-
-def load_release(name):
-    file = folder / f'codex_control_runtime_{name}.toml'
-    with file.open('rb') as stream:
-        runtime = tomllib.load(stream)['runtime']
-    release = {k.removeprefix('agent_release_'): v for k, v in runtime.items() if k.startswith('agent_release_')}
-    for key in sorted(required):
-        value = release.get(key)
-        expected = bool if key in ('available', 'source_dirty') else str
-        if not isinstance(value, expected) or (expected is str and not value.strip()):
-            raise SystemExit(f'{file}: missing or invalid [runtime].agent_release_{key}')
-    return release
-
-base = load_release('base')
-prod = load_release('production')
-drift = sorted('agent_release_' + k for k in base.keys() | prod.keys() if base.get(k) != prod.get(k))
-if drift:
-    raise SystemExit('Codex Agent TOML drift: ' + ', '.join(drift))
-print(prod['version'])
+  $releaseChannel = @'
+from src.infrastructure.settings.app_settings_loader import AppSettingsLoader
+from src.infrastructure.settings.application_settings import AppEnvironment
+settings = AppSettingsLoader().load_codex_file_settings(AppEnvironment.PRODUCTION)
+channel = settings.agent_release_channel
+config = settings.agent_release_catalogs.get(channel)
+if config is None:
+    raise SystemExit('Missing selected Agent release catalog')
+print(channel.value if config.trusted_release_public_keys else 'disabled')
 '@ | & $PythonExe -B -
-  if ($LASTEXITCODE -eq 0) {
-    Write-CheckPass "Codex Agent release metadata matches in base and production TOML (version=$agentVersion)."
+  if ($LASTEXITCODE -ne 0) {
+    Write-CheckFail "Cannot validate Agent release catalog settings."
+  } elseif ($releaseChannel -eq 'disabled') {
+    Write-CheckPass "Agent download disabled until signing keys are configured."
   } else {
-    Write-CheckFail "Cannot verify Codex Agent release metadata. Check both [runtime] tables and Python >= 3.11."
+    Write-CheckPass "Validated Agent release catalog settings ($releaseChannel)."
   }
 
   if ($VerifyCompatibility) {
+    & $PythonExe -B -m scripts.codex.generate_used_protocol_contract --check
+    if ($LASTEXITCODE -ne 0) { throw "App Server contract check failed" }
     & $PythonExe -B -m scripts.codex.verify_compatibility_release
     if ($LASTEXITCODE -eq 0) {
       Write-CheckPass "Codex CLI compatibility release evidence verified."

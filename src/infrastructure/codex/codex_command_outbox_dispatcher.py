@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from src.application.codex.operation_settlement import settle_operation
 from src.application.ports.codex_command_payload_cipher_port import (
     CodexCommandPayloadCipherPort,
 )
@@ -27,10 +29,12 @@ from src.core.outbox_contract.reliable_outbox_contract import (
     AsyncReliableOutboxAdapterPort,
     OutboxDeliveryOutcome,
 )
+from src.domain.codex.host_status import CodexOperationStatus
+from src.domain.codex.operation_state_policy import CodexOperationStatePolicy
+from src.infrastructure.codex.codex_active_host_service import CodexActiveHostService
 from src.infrastructure.codex.codex_connection_registry import CodexConnectionRegistry
 from src.infrastructure.codex.codex_host_actor import CodexHostActorRegistry
 from src.infrastructure.codex.codex_host_presence_adapter import CodexHostPresenceAdapter
-from src.infrastructure.codex.codex_active_host_service import CodexActiveHostService
 from src.infrastructure.codex.codex_instance_control_signal_adapter import (
     CodexInstanceControlSignalAdapter,
 )
@@ -80,6 +84,8 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
             return OutboxDeliveryOutcome.DEFERRED
         if ack.state == "unknown":
             return OutboxDeliveryOutcome.UNKNOWN
+        if ack.state == "failed":
+            return OutboxDeliveryOutcome.FAILED_PERMANENT
         return OutboxDeliveryOutcome.DELIVERED
 
     async def record_failure(
@@ -89,9 +95,9 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
     ) -> None:
         await asyncio.to_thread(
             self._mark,
-            record.command_id,
-            CodexCommandOutboxState.FAILED,
-            "codex.command.dispatch_failed",
+            record,
+            CodexCommandOutboxState.UNKNOWN,
+            "codex.command.dispatch_unconfirmed",
             None,
         )
 
@@ -100,20 +106,9 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
 
         record = await asyncio.to_thread(self._claim_by_command_id, command.command_id)
         if record is None:
-            current = await asyncio.to_thread(self._read_by_command_id, command.command_id)
-            if current is None:
-                raise RuntimeError("Codex command outbox不存在。")
-            if current.state in {
-                CodexCommandOutboxState.ACCEPTED,
-                CodexCommandOutboxState.COMPLETED,
-            }:
-                return CodexAgentCommandAck(
-                    command_id=command.command_id,
-                    operation_id=command.operation_id,
-                    state="accepted",
-                    replayed=True,
-                )
-            return self._deferred_ack(command)
+            return await asyncio.to_thread(
+                self._replay_ack, command.command_id, command.operation_id
+            )
         return await self._deliver_claimed(record, expected_fencing_token=None)
 
     async def dispatch_signaled(
@@ -122,7 +117,7 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
         command_id: UUID,
         route_fencing_token: int,
     ) -> None:
-        record = await asyncio.to_thread(self._claim_by_command_id, command_id)
+        record = await asyncio.to_thread(self._claim_by_command_id, command_id, route_fencing_token)
         if record is None:
             return
         await self._deliver_claimed(
@@ -142,43 +137,40 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
             or active.activated_at is None
             or record.created_at < active.activated_at
         ):
-            await asyncio.to_thread(
-                self._mark,
-                record.command_id,
+            return await asyncio.to_thread(
+                self._settle_delivery,
+                record,
                 CodexCommandOutboxState.FAILED,
                 "codex.connection.inactive_generation",
                 record.route_epoch,
-            )
-            return CodexAgentCommandAck(
-                command_id=record.command_id,
-                operation_id=record.operation_id,
-                state="failed",
-                replayed=False,
             )
         try:
             command = (await asyncio.to_thread(self._decrypt_command, record)).model_copy(
                 update={"execution_generation": active.version}
             )
         except (RuntimeError, ValueError):
-            await asyncio.to_thread(
-                self._mark,
-                record.command_id,
+            return await asyncio.to_thread(
+                self._settle_delivery,
+                record,
                 CodexCommandOutboxState.FAILED,
                 "codex.command.decrypt_failed",
                 record.route_epoch,
             )
-            return CodexAgentCommandAck(
-                command_id=record.command_id,
-                operation_id=record.operation_id,
-                state="unknown",
-                replayed=False,
+        if command.deadline <= datetime.now(UTC):
+            # 此前可能已经投递，不能用本次过期推断上游没有执行。
+            return await asyncio.to_thread(
+                self._settle_delivery,
+                record,
+                CodexCommandOutboxState.UNKNOWN,
+                "codex.command.deadline_unconfirmed",
+                record.route_epoch,
             )
         try:
             presence = await self._presence.read(record.host_id)
         except RuntimeError:
             await asyncio.to_thread(
                 self._mark_deferred,
-                record.command_id,
+                record,
                 "codex.route.redis_unavailable",
                 None,
             )
@@ -186,7 +178,7 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
         if presence is None:
             await asyncio.to_thread(
                 self._mark_deferred,
-                record.command_id,
+                record,
                 "codex.route.host_offline",
                 None,
             )
@@ -194,12 +186,14 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
         if expected_fencing_token is not None and presence.fencing_token != expected_fencing_token:
             await asyncio.to_thread(
                 self._mark_deferred,
-                record.command_id,
+                record,
                 "codex.route.stale_fence",
                 presence.fencing_token,
             )
             return self._deferred_ack(command)
         if presence.owner.instance_id != self._instance_id:
+            if not await asyncio.to_thread(self._mark_routed, record, presence.fencing_token):
+                return self._deferred_ack(command)
             try:
                 await self._signal_adapter.publish(
                     CodexInstanceControlSignal(
@@ -212,25 +206,21 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
                         ),
                     )
                 )
-            except RuntimeError:
-                await asyncio.to_thread(
-                    self._mark_deferred,
-                    record.command_id,
-                    "codex.route.remote_signal_failed",
-                    presence.fencing_token,
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "codex.command.route_signal_failed",
+                    extra={
+                        "command_id": str(record.command_id),
+                        "route_epoch": presence.fencing_token,
+                    },
+                    exc_info=True,
                 )
-                return self._deferred_ack(command)
-            await asyncio.to_thread(
-                self._mark_routed,
-                record.command_id,
-                presence.fencing_token,
-            )
             return self._deferred_ack(command)
         local_lease = await self._connection_registry.read(record.host_id)
         if local_lease is None or local_lease.epoch != presence.owner.connection_epoch:
             await asyncio.to_thread(
                 self._mark_deferred,
-                record.command_id,
+                record,
                 "codex.route.local_epoch_stale",
                 presence.fencing_token,
             )
@@ -240,27 +230,90 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
                 command,
                 ack_timeout_seconds=self._ack_timeout_seconds,
             )
-        except (CodexHostOfflineError, TimeoutError):
+        except TimeoutError:
+            return await asyncio.to_thread(
+                self._settle_delivery,
+                record,
+                CodexCommandOutboxState.UNKNOWN,
+                "codex.route.ack_timeout",
+                presence.fencing_token,
+            )
+        except PermissionError:
+            return await asyncio.to_thread(
+                self._settle_delivery,
+                record,
+                CodexCommandOutboxState.FAILED,
+                "codex.command.authorization_revoked",
+                presence.fencing_token,
+            )
+        except CodexHostOfflineError:
             await asyncio.to_thread(
                 self._mark_deferred,
-                record.command_id,
+                record,
                 "codex.route.ack_deferred",
                 presence.fencing_token,
             )
             return self._deferred_ack(command)
-        state = (
-            CodexCommandOutboxState.UNKNOWN
-            if accepted.ack.state == "unknown"
-            else CodexCommandOutboxState.ACCEPTED
+        return await asyncio.to_thread(
+            self._apply_ack, record, accepted.ack, presence.fencing_token
         )
-        await asyncio.to_thread(
-            self._mark,
-            record.command_id,
-            state,
-            None,
-            presence.fencing_token,
+
+    def _apply_ack(
+        self,
+        record: CodexCommandOutboxSnapshot,
+        ack: CodexAgentCommandAck,
+        route_epoch: int,
+    ) -> CodexAgentCommandAck:
+        if ack.command_id != record.command_id or ack.operation_id != record.operation_id:
+            raise ValueError("命令回执与认领记录不一致。")
+        target = CodexOperationStatePolicy.ack_status(ack.state)
+        if target is None:
+            self._mark_deferred(record, "codex.route.ack_deferred", route_epoch)
+            return ack
+        state = {
+            CodexOperationStatus.FAILED: CodexCommandOutboxState.FAILED,
+            CodexOperationStatus.UNKNOWN: CodexCommandOutboxState.UNKNOWN,
+            CodexOperationStatus.ACKNOWLEDGED: CodexCommandOutboxState.ACCEPTED,
+        }[target]
+        return self._settle_delivery(record, state, None, route_epoch, ack=ack)
+
+    def _settle_delivery(
+        self,
+        record: CodexCommandOutboxSnapshot,
+        state: CodexCommandOutboxState,
+        error_code: str | None,
+        route_epoch: int | None,
+        *,
+        ack: CodexAgentCommandAck | None = None,
+    ) -> CodexAgentCommandAck:
+        # 认领过期时只返回当前持久化状态，避免 HTTP 用例绕过版本检查再次写入旧回执。
+        if not self._mark(record, state, error_code, route_epoch):
+            return self._replay_ack(record.command_id, record.operation_id)
+        return ack or CodexAgentCommandAck(
+            command_id=record.command_id,
+            operation_id=record.operation_id,
+            state=state.value,
+            recovery_required=state is CodexCommandOutboxState.UNKNOWN,
+            replayed=False,
         )
-        return accepted.ack
+
+    def _replay_ack(self, command_id: UUID, operation_id: UUID) -> CodexAgentCommandAck:
+        current = self._read_by_command_id(command_id)
+        if current is None or current.operation_id != operation_id:
+            raise RuntimeError("Codex command outbox与原操作不匹配。")
+        settled = current.state in {
+            CodexCommandOutboxState.ACCEPTED,
+            CodexCommandOutboxState.COMPLETED,
+            CodexCommandOutboxState.UNKNOWN,
+            CodexCommandOutboxState.FAILED,
+        }
+        return CodexAgentCommandAck(
+            command_id=command_id,
+            operation_id=operation_id,
+            state=current.state.value if settled else "deferred",
+            recovery_required=current.state is CodexCommandOutboxState.UNKNOWN,
+            replayed=True,
+        )
 
     def _claim_ready(
         self,
@@ -293,13 +346,16 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
         finally:
             unit_of_work.dispose()
 
-    def _claim_by_command_id(self, command_id: UUID) -> CodexCommandOutboxSnapshot | None:
+    def _claim_by_command_id(
+        self, command_id: UUID, route_epoch: int | None = None
+    ) -> CodexCommandOutboxSnapshot | None:
         unit_of_work = self._control_port.create_unit_of_work()
         try:
             record = self._control_port.create_codex_command_outbox_repository(
                 unit_of_work.get_session()
             ).claim_by_command_id(
                 command_id=command_id,
+                route_epoch=route_epoch,
                 claimed_by=str(self._instance_id),
                 current_time=datetime.now(UTC),
             )
@@ -349,98 +405,69 @@ class CodexCommandOutboxDispatcher(AsyncReliableOutboxAdapterPort[CodexCommandOu
 
     def _mark_deferred(
         self,
-        command_id: UUID,
+        record: CodexCommandOutboxSnapshot,
         error_code: str,
         route_epoch: int | None,
     ) -> None:
-        self._mark(
-            command_id,
-            CodexCommandOutboxState.DEFERRED,
-            error_code,
-            route_epoch,
-        )
+        self._mark(record, CodexCommandOutboxState.DEFERRED, error_code, route_epoch)
 
-    def _mark_routed(
-        self,
-        command_id: UUID,
-        route_epoch: int,
-    ) -> None:
-        self._mark(
-            command_id,
-            CodexCommandOutboxState.ROUTED,
-            None,
-            route_epoch,
-        )
+    def _mark_routed(self, record: CodexCommandOutboxSnapshot, route_epoch: int) -> bool:
+        return self._mark(record, CodexCommandOutboxState.ROUTED, None, route_epoch)
 
     def _mark(
         self,
-        command_id: UUID,
+        record: CodexCommandOutboxSnapshot,
         state: CodexCommandOutboxState,
         error_code: str | None,
         route_epoch: int | None,
-    ) -> None:
+    ) -> bool:
+        if not record.claimed_by or record.claimed_by != str(self._instance_id):
+            return False
         unit_of_work = self._control_port.create_unit_of_work()
         try:
-            repository = self._control_port.create_codex_command_outbox_repository(
-                unit_of_work.get_session()
-            )
-            current = repository.get_by_command_id(command_id)
-            if current is None:
-                raise RuntimeError("Codex command outbox状态更新目标不存在。")
+            session = unit_of_work.get_session()
             now = datetime.now(UTC)
-            repository.save(
-                current.model_copy(
-                    update={
-                        "state": state,
-                        "route_epoch": route_epoch,
-                        "available_at": (
-                            now + timedelta(seconds=self._retry_seconds)
-                            if state
-                            in {
-                                CodexCommandOutboxState.DEFERRED,
-                                CodexCommandOutboxState.ROUTED,
-                            }
-                            else current.available_at
-                        ),
-                        "accepted_at": (
-                            now
-                            if state == CodexCommandOutboxState.ACCEPTED
-                            else current.accepted_at
-                        ),
-                        "completed_at": (
-                            now
-                            if state
-                            in {
-                                CodexCommandOutboxState.COMPLETED,
-                                CodexCommandOutboxState.FAILED,
-                            }
-                            else current.completed_at
-                        ),
-                        "last_error_code": error_code,
-                        "updated_at": now,
-                        "version": current.version + 1,
-                    }
+            if state in {CodexCommandOutboxState.ROUTED, CodexCommandOutboxState.DEFERRED}:
+                saved = self._control_port.create_codex_command_outbox_repository(session).save(
+                    record.model_copy(
+                        update={
+                            "state": state,
+                            "route_epoch": route_epoch,
+                            "available_at": now + timedelta(seconds=self._retry_seconds),
+                            "last_error_code": error_code,
+                            "updated_at": now,
+                        }
+                    ),
+                    expected_version=record.version,
+                    expected_claimer=record.claimed_by,
                 )
-            )
-            if state is CodexCommandOutboxState.FAILED:
-                operations = self._control_port.create_codex_operation_repository(
-                    unit_of_work.get_session()
+            else:
+                operation = self._control_port.create_codex_operation_repository(
+                    session
+                ).get_by_id_and_owner(record.operation_id, record.owner_subject_id)
+                if operation is None:
+                    raise RuntimeError("Codex outbox关联操作不存在。")
+                target = {
+                    CodexCommandOutboxState.FAILED: CodexOperationStatus.FAILED,
+                    CodexCommandOutboxState.UNKNOWN: CodexOperationStatus.UNKNOWN,
+                    CodexCommandOutboxState.ACCEPTED: CodexOperationStatus.ACKNOWLEDGED,
+                }[state]
+                updated = settle_operation(
+                    self._control_port,
+                    session,
+                    operation,
+                    target,
+                    now,
+                    error_code=error_code,
+                    claimed=record,
+                    route_epoch=route_epoch,
                 )
-                operation = operations.get_by_id_and_owner(
-                    current.operation_id, current.owner_subject_id
-                )
-                if operation is not None and operation.status not in {"completed", "cancelled"}:
-                    operations.save(
-                        operation.model_copy(
-                            update={
-                                "status": "failed",
-                                "error_code": error_code,
-                                "completed_at": now,
-                                "updated_at": now,
-                            }
-                        )
-                    )
+                saved = updated is not None and updated.status == target
+            if not saved:
+                unit_of_work.rollback()
+                return False
             unit_of_work.commit()
+            return True
         except BaseException:
             unit_of_work.rollback()
             raise

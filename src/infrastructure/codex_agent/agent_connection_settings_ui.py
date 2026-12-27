@@ -13,10 +13,12 @@ from src.infrastructure.codex_agent.agent_network_policy import (
 )
 
 
-def edit_connection_settings(binary: str, network: AgentNetworkSettings, *, parent=None):
+def edit_connection_settings(
+    binary: str, network: AgentNetworkSettings, *, parent: tkinter.Tk | None = None
+) -> tuple[str, AgentNetworkSettings] | None:
     dialog = tkinter.Toplevel(parent) if parent else tkinter.Tk()
     dialog.title("连接设置")
-    result = None
+    result: tuple[str, AgentNetworkSettings] | None = None
     executable = tkinter.StringVar(master=dialog, value=binary)
     mode = tkinter.StringVar(master=dialog, value=network.network_mode)
     proxy = tkinter.StringVar(master=dialog, value=network.proxy_url or "")
@@ -27,7 +29,7 @@ def edit_connection_settings(binary: str, network: AgentNetworkSettings, *, pare
         ttk.Label(dialog, text=label).grid(row=row, column=0, padx=8, pady=6)
         ttk.Entry(dialog, textvariable=variable, width=52).grid(row=row, column=1, padx=8)
 
-    def choose(variable):
+    def choose(variable: tkinter.StringVar) -> None:
         path = filedialog.askopenfilename(parent=dialog)
         if path:
             variable.set(path)
@@ -44,13 +46,19 @@ def edit_connection_settings(binary: str, network: AgentNetworkSettings, *, pare
         wraplength=440,
     ).grid(row=4, column=0, columnspan=3, padx=8, pady=8)
 
-    def save():
+    def save() -> None:
         nonlocal result
         try:
+            selected_mode = mode.get()
+            match selected_mode:
+                case "system" | "direct" | "explicit":
+                    pass
+                case _:
+                    raise ValueError("请选择有效的网络模式。")
             updated = replace(
                 network,
-                network_mode=mode.get(),
-                proxy_url=proxy.get().strip() if mode.get() == "explicit" else None,
+                network_mode=selected_mode,
+                proxy_url=proxy.get().strip() if selected_mode == "explicit" else None,
                 ca_certificate_path=Path(certificate.get().strip())
                 if certificate.get().strip()
                 else None,

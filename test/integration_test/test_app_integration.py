@@ -276,8 +276,8 @@ class TestAppIntegration:
             )
             response = client.get(HEALTH_LIVE_PATH)
             provider_modules = [
-                envelope.header.module_name
-                for envelope in WebBundleCatalog().list_provider_envelopes()
+                str(bundle.module_name)
+                for bundle in WebBundleCatalog().build()
             ]
 
             assert result.success is True

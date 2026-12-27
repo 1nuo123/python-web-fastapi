@@ -112,6 +112,7 @@ def _usecase(
         payload_cipher=cast(CodexCommandPayloadCipherPort, Mock()),
         event_port=cast(CodexRealtimeEventPort, Mock()),
         ack_timeout_seconds=10,
+        execution_timeout_seconds=30,
         outbox_ttl_seconds=60,
     )
 

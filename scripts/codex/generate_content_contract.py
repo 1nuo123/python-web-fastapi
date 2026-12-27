@@ -2,14 +2,14 @@
 
 import argparse
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT := Path(__file__).resolve().parents[2]))
 from fastapi import FastAPI
+
 from src.api.endpoint_codex_control.route_codex_thread import CodexThreadRouteCatalog
 
 

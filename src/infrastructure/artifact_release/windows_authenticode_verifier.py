@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+import os
 import subprocess
 import tempfile
 from datetime import UTC, datetime
@@ -14,6 +14,7 @@ from src.core.artifact_release_contract.artifact_contract import (
     ArtifactSignatureDetail,
     ArtifactVerificationResult,
 )
+from src.infrastructure.artifact_release.staging_store import finish_before_cancel
 from src.infrastructure.process.windows_subprocess_launcher import (
     WindowsSubprocessLauncher,
     WindowsSubprocessLogCategory,
@@ -23,7 +24,6 @@ from src.infrastructure.process.windows_subprocess_launcher import (
 POWERSHELL_EXECUTABLE = "powershell.exe"
 AUTHENTICODE_STATUS_VALID = "Valid"
 SHA256_HEX_LENGTH = 64
-SUBPROCESS_ERROR_TYPE = subprocess.SubprocessError
 
 
 class WindowsAuthenticodeVerifier:
@@ -41,7 +41,10 @@ class WindowsAuthenticodeVerifier:
             raise ValueError("必须固定至少一个Authenticode签名证书指纹。")
 
     async def verify(self, path: Path) -> ArtifactSignatureDetail:
-        return await asyncio.to_thread(self._verify_sync, path)
+        try:
+            return await finish_before_cancel(lambda: self._verify_sync(path))
+        except subprocess.SubprocessError as exc:
+            raise ValueError("Windows Authenticode签名命令执行失败。") from exc
 
     def _verify_sync(self, path: Path) -> ArtifactSignatureDetail:
         result = self._subprocess_launcher.run(
@@ -52,14 +55,18 @@ class WindowsAuthenticodeVerifier:
                     "-NonInteractive",
                     "-Command",
                     (
-                        "$signature = Get-AuthenticodeSignature -LiteralPath $args[0]; "
+                        "$ErrorActionPreference = 'Stop'; "
+                        "$signature = Get-AuthenticodeSignature -LiteralPath $env:AGENT_SIGNED_FILE; "
+                        "if ($signature.Status -ne 'Valid') { exit 1 }; "
+                        "$hash = [Security.Cryptography.SHA256]::Create(); "
                         "[ordered]@{Status=[string]$signature.Status; "
                         "Subject=[string]$signature.SignerCertificate.Subject; "
-                        "SignerSha256=[string]$signature.SignerCertificate.GetCertHashString('SHA256')} "
+                        "SignerSha256=[BitConverter]::ToString($hash.ComputeHash("
+                        "$signature.SignerCertificate.RawData)).Replace('-', '')} "
                         "| ConvertTo-Json -Compress"
                     ),
-                    str(path),
                 ),
+                environment={**os.environ, "AGENT_SIGNED_FILE": str(path)},
                 timeout_seconds=30,
                 log_category=WindowsSubprocessLogCategory.POWERSHELL,
             )
@@ -102,19 +109,13 @@ class WindowsAuthenticodeArtifactVerifier:
         content: bytes,
     ) -> ArtifactVerificationResult:
         suffix = ".msi" if envelope.identity.artifact_name.endswith("msi") else ".exe"
-        path = await asyncio.to_thread(self._write_temporary_file, content, suffix)
-        try:
+        with tempfile.TemporaryDirectory(prefix="agent-authenticode-") as directory:
+            path = Path(directory) / ("artifact" + suffix)
+            await finish_before_cancel(lambda: path.write_bytes(content))
             signature = await self._verifier.verify(path)
-        finally:
-            await asyncio.to_thread(path.unlink, True)
         return ArtifactVerificationResult(
             identity=envelope.identity,
             digest_verified=True,
             signature_verified=True,
             signature=signature,
         )
-
-    def _write_temporary_file(self, content: bytes, suffix: str) -> Path:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as file:
-            file.write(content)
-            return Path(file.name)

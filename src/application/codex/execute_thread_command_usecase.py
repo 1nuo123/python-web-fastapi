@@ -14,6 +14,7 @@ from src.application.codex.operation_projection_service import (
     CodexAppliedOperationProjection,
     CodexOperationProjectionService,
 )
+from src.application.codex.operation_settlement import settle_operation
 from src.application.ports.codex_agent_command_dispatch_port import (
     CodexAgentCommandDispatchPort,
 )
@@ -29,15 +30,14 @@ from src.core.codex_contract.command_outbox_contract import (
 )
 from src.core.codex_contract.connection_session_contract import CodexHostOfflineError
 from src.core.codex_contract.host_contract import (
-    CodexHostCompatibilityState,
     CodexHostSnapshot,
 )
 from src.core.codex_contract.operation_contract import (
     CodexControlOperationSnapshot,
-    CodexOperationView,
     CodexOperationProjection,
     CodexOperationProjectionHeader,
     CodexOperationProjectionKind,
+    CodexOperationView,
     CodexTurnSubmissionProjectionDetail,
 )
 from src.core.codex_contract.product_command_contract import (
@@ -46,14 +46,15 @@ from src.core.codex_contract.product_command_contract import (
 )
 from src.core.codex_contract.thread_contract import CodexThreadTitleSource
 from src.core.codex_contract.turn_contract import CodexExecutionOptions, CodexOperationAccepted
-from src.core.codex_contract.workspace_contract import ProjectExecutionSettingsApply
 from src.core.codex_contract.turn_runtime_contract import CodexTurnPhase
+from src.core.codex_contract.workspace_contract import ProjectExecutionSettingsApply
 from src.core.exception_contract.http_fault_contract import HttpFaultException
 from src.core.persistence_contract.unit_of_work_contract import PersistenceSession, UnitOfWork
 from src.domain.codex.agent_command_policy import calculate_agent_request_digest
 from src.domain.codex.codex_error_code import CodexErrorCode
 from src.domain.codex.host_status import CodexOperationStatus
 from src.domain.codex.model_selection_policy import model_selection_error
+from src.domain.codex.operation_state_policy import CodexOperationStatePolicy
 from src.domain.codex.thread_title_policy import CodexThreadTitlePolicy
 
 
@@ -92,6 +93,7 @@ class ExecuteCodexThreadCommandUsecase:
         payload_cipher: CodexCommandPayloadCipherPort,
         event_port: CodexRealtimeEventPort,
         ack_timeout_seconds: int,
+        execution_timeout_seconds: int,
         outbox_ttl_seconds: int,
     ) -> None:
         self._control_port = control_port
@@ -99,6 +101,7 @@ class ExecuteCodexThreadCommandUsecase:
         self._payload_cipher = payload_cipher
         self._event_port = event_port
         self._ack_timeout_seconds = ack_timeout_seconds
+        self._execution_timeout_seconds = execution_timeout_seconds
         self._outbox_ttl_seconds = outbox_ttl_seconds
         self._command_catalog = CodexProductCommandCatalog()
         self._projection_service = CodexOperationProjectionService(control_port)
@@ -382,6 +385,11 @@ class ExecuteCodexThreadCommandUsecase:
         """重放终态直接返回；其余始终沿原 command id 投递。"""
 
         if prepared.already_accepted:
+            if prepared.operation.status not in {
+                CodexOperationStatus.ACKNOWLEDGED,
+                CodexOperationStatus.COMPLETED,
+            }:
+                return self._to_acceptance(prepared.operation, replayed=True)
             applied_projection = await asyncio.to_thread(
                 self._apply_accepted_operation_projection,
                 prepared.operation,
@@ -394,38 +402,43 @@ class ExecuteCodexThreadCommandUsecase:
                 ack_timeout_seconds=self._ack_timeout_seconds,
             )
         except CodexHostOfflineError as exc:
-            await asyncio.to_thread(
+            observed = await asyncio.to_thread(
                 self._update_operation_status,
                 prepared.operation.operation_id,
                 prepared.operation.owner_subject_id,
                 CodexOperationStatus.FAILED,
                 CodexErrorCode.HOST_OFFLINE.value,
             )
+            if observed.operation.status != CodexOperationStatus.FAILED:
+                return self._to_acceptance(observed.operation, replayed=False)
             raise HttpFaultException(
                 status_code=HTTPStatus.CONFLICT,
                 error_code=CodexErrorCode.HOST_OFFLINE,
-                message="Codex主机离线，operation可按原Idempotency-Key重试。",
+                message="Codex主机离线，操作投递失败。",
             ) from exc
         except TimeoutError as exc:
-            await asyncio.to_thread(
+            observed = await asyncio.to_thread(
                 self._update_operation_status,
                 prepared.operation.operation_id,
                 prepared.operation.owner_subject_id,
                 CodexOperationStatus.TIMED_OUT,
                 CodexErrorCode.AGENT_ACK_TIMEOUT.value,
             )
+            if observed.operation.status != CodexOperationStatus.TIMED_OUT:
+                return self._to_acceptance(observed.operation, replayed=False)
             raise HttpFaultException(
                 status_code=HTTPStatus.GATEWAY_TIMEOUT,
                 error_code=CodexErrorCode.AGENT_ACK_TIMEOUT,
                 message="Agent未在时限内确认，结果必须按原operation核对。",
             ) from exc
-        if ack.state == "deferred":
+        if (
+            ack.operation_id != prepared.operation.operation_id
+            or ack.command_id != prepared.operation.command_id
+        ):
+            raise ValueError("Agent回执与原命令不一致。")
+        target_status = CodexOperationStatePolicy.ack_status(ack.state)
+        if target_status is None:
             return self._to_acceptance(prepared.operation, replayed=ack.replayed)
-        target_status = (
-            CodexOperationStatus.ACKNOWLEDGED
-            if ack.state in {"accepted", "completed", "received", "executing"}
-            else CodexOperationStatus.FAILED
-        )
         update_result = await asyncio.to_thread(
             self._update_operation_status,
             prepared.operation.operation_id,
@@ -540,16 +553,6 @@ class ExecuteCodexThreadCommandUsecase:
                     error_code=CodexErrorCode.STATE_CONFLICT,
                     message="Codex thread处于stalled状态，必须先同步或中断当前turn。",
                 )
-            if local_title_update is not None:
-                now = datetime.now(UTC)
-                thread = thread.model_copy(
-                    update={
-                        "display_name": local_title_update.display_name,
-                        "title_source": CodexThreadTitleSource.MANUAL,
-                        "updated_at": now,
-                    }
-                )
-                thread_repository.save(thread)
             workspace_repository = self._control_port.create_codex_workspace_repository(session)
             workspace = workspace_repository.get_by_id_and_owner(
                 thread.workspace_id,
@@ -583,6 +586,16 @@ class ExecuteCodexThreadCommandUsecase:
                     )
                 ),
             )
+            if local_title_update is not None and not prepared.already_accepted:
+                now = datetime.now(UTC)
+                thread = thread.model_copy(
+                    update={
+                        "display_name": local_title_update.display_name,
+                        "title_source": CodexThreadTitleSource.MANUAL,
+                        "updated_at": now,
+                    }
+                )
+                thread_repository.save(thread)
             unit_of_work.commit()
             return prepared
         except BaseException:
@@ -705,35 +718,31 @@ class ExecuteCodexThreadCommandUsecase:
         )
         now = datetime.now(UTC)
         if existing is not None:
-            if existing.request_digest != request_digest:
+            if (
+                existing.request_digest != request_digest
+                or existing.host_id != host_id
+                or existing.workspace_id != workspace_id
+                or existing.operation_type != operation_type
+            ):
                 raise HttpFaultException(
                     status_code=HTTPStatus.CONFLICT,
                     error_code=CodexErrorCode.IDEMPOTENCY_CONFLICT,
                     message="Idempotency-Key已用于不同请求。",
                 )
-            if existing.status == "unknown":
+            if existing.status == CodexOperationStatus.UNKNOWN:
                 raise HttpFaultException(
                     status_code=HTTPStatus.CONFLICT,
                     error_code=CodexErrorCode.STATE_CONFLICT,
                     message="Codex操作结果未知，必须先读取权威thread快照。",
                 )
-            operation = existing.model_copy(
-                update={
-                    "status": CodexOperationStatus.DISPATCHED.value,
-                    "dispatch_attempt": existing.dispatch_attempt + 1,
-                    "last_dispatched_at": now,
-                    "ack_deadline_at": now + timedelta(seconds=self._ack_timeout_seconds),
-                    "updated_at": now,
-                }
-            )
-            already_accepted = existing.status in {
-                CodexOperationStatus.ACKNOWLEDGED.value,
-                CodexOperationStatus.COMPLETED.value,
-            }
-            if not already_accepted:
-                repository.save(operation)
-            else:
-                operation = existing
+            if existing.status in {CodexOperationStatus.CANCELLED, CodexOperationStatus.FAILED}:
+                raise HttpFaultException(
+                    status_code=HTTPStatus.CONFLICT,
+                    error_code=CodexErrorCode.STATE_CONFLICT,
+                    message="原操作已经结束，不能使用相同幂等键重新执行。",
+                )
+            operation = existing
+            already_accepted = True
         else:
             operation = CodexControlOperationSnapshot(
                 operation_id=uuid4(),
@@ -764,12 +773,12 @@ class ExecuteCodexThreadCommandUsecase:
             request_digest=request_digest,
             command_type=operation_type,
             params=params,
-            deadline=now + timedelta(seconds=self._ack_timeout_seconds),
+            deadline=now + timedelta(seconds=self._execution_timeout_seconds),
             sandbox_mode=execution.sandbox_mode if execution is not None else None,
             approval_policy=execution.approval_policy if execution is not None else None,
         )
         outbox_repository = self._control_port.create_codex_command_outbox_repository(session)
-        if outbox_repository.get_by_command_id(operation.command_id) is None:
+        if not already_accepted:
             outbox_repository.add(
                 CodexCommandOutboxSnapshot(
                     outbox_id=uuid4(),
@@ -807,35 +816,22 @@ class ExecuteCodexThreadCommandUsecase:
             operation = repository.get_by_id_and_owner(operation_id, owner_subject_id)
             if operation is None:
                 raise RuntimeError("Codex operation状态更新目标不存在。")
-            if operation.status in {
-                CodexOperationStatus.COMPLETED.value,
-                CodexOperationStatus.FAILED.value,
-            }:
-                return CodexOperationStatusUpdate(
-                    operation=operation,
-                    applied_projection=None,
-                )
-            now = datetime.now(UTC)
-            updated = operation.model_copy(
-                update={
-                    "status": status.value,
-                    "accepted_at": now
-                    if status == CodexOperationStatus.ACKNOWLEDGED
-                    else operation.accepted_at,
-                    "completed_at": now
-                    if status == CodexOperationStatus.COMPLETED
-                    else operation.completed_at,
-                    "error_code": error_code,
-                    "updated_at": now,
-                }
+            updated = settle_operation(
+                self._control_port,
+                session,
+                operation,
+                status,
+                datetime.now(UTC),
+                error_code=error_code,
             )
-            repository.save(updated)
+            if updated is None:
+                raise RuntimeError("命令未能结算。")
             applied_projection = (
                 self._projection_service.apply_accepted(
                     session=session,
                     operation=updated,
                 )
-                if status is CodexOperationStatus.ACKNOWLEDGED
+                if updated.status == CodexOperationStatus.ACKNOWLEDGED
                 else None
             )
             unit_of_work.commit()
@@ -958,7 +954,7 @@ class ExecuteCodexThreadCommandUsecase:
                 error_code=CodexErrorCode.STATE_CONFLICT,
                 message="当前Agent capability不支持该操作。",
             )
-        if host.compatibility.state != CodexHostCompatibilityState.COMPATIBLE:
+        if command.value not in host.compatibility.allowed_commands:
             raise HttpFaultException(
                 status_code=HTTPStatus.CONFLICT,
                 error_code=CodexErrorCode.STATE_CONFLICT,

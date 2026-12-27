@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 
-from src.infrastructure.evidence.regression_catalog_builder import (
+from scripts.evidence.regression_catalog_builder import (
     DIRECTED_REGRESSION_CHECKS,
     RegressionCatalogBuilder,
 )

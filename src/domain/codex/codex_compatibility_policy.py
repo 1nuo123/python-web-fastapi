@@ -1,4 +1,4 @@
-"""Codex 精确版本、schema 与 capability 兼容决策。"""
+"""实际调用契约授权与旧版 Agent 精确档案兼容决策。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,24 @@ from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerMethodName,
     AppServerSchemaManifestEnvelope,
     AppServerSchemaReviewStatus,
+)
+from src.core.codex_contract.app_server_used_contract import (
+    AppServerContractEvaluation,
+    CodexCommandAuthorization,
+    CodexCompatibilityState,
+    UsedProtocolContract,
+)
+from src.core.codex_contract.app_server_used_contract import (
+    UsedContractCapabilityGroup as Group,
+)
+from src.core.codex_contract.product_command_contract import (
+    CodexProductCommandCatalog,
+    CodexProductCommandCode,
+)
+from src.domain.auth.auth_scope_code import AuthScopeCode
+from src.domain.codex.agent_command_policy import WRITE_COMMAND_TYPES
+from src.domain.codex.codex_authorization_policy import (
+    CODEX_TOOL_EXECUTION_AUTHORIZATION_REQUIREMENT,
 )
 
 
@@ -78,9 +96,117 @@ class CodexCompatibilityResult(BaseModel):
 
 
 class CodexCompatibilityPolicy:
-    """只依据已审核 manifest 进行 fail-closed 决策。"""
+    """结构证据是权限上限，服务端可以进一步收紧。"""
 
-    def __init__(self, manifest: AppServerSchemaManifestEnvelope) -> None:
+    @staticmethod
+    def from_capabilities(
+        contract: UsedProtocolContract,
+        verified: frozenset[str],
+        observed_version: str | None,
+        reasons: tuple[str, ...],
+    ) -> AppServerContractEvaluation:
+        optional = {
+            m.capability_id for m in contract.methods if m.capability_group == Group.OPTIONAL
+        }
+        required = {
+            Group.WRITE_CORE,
+            Group.EXECUTION_SETTINGS,
+            Group.APPROVALS,
+            Group.NOTIFICATIONS,
+        }
+        bounded = Group.BOUNDED_CONTENT in verified and Group.CORE_READ in verified
+        if Group.CORE_READ not in verified:
+            state = CodexCompatibilityState.SAVED_DATA_ONLY
+        elif not required.issubset(verified):
+            state = CodexCompatibilityState.ONLINE_READ_VERIFIED
+        elif not optional.issubset(verified) or not bounded:
+            state = CodexCompatibilityState.CAPABILITY_DEGRADED
+        else:
+            state = CodexCompatibilityState.COMPATIBLE
+        commands = frozenset(
+            p.command.value
+            for p in CodexProductCommandCatalog().build()
+            if state != CodexCompatibilityState.SAVED_DATA_ONLY
+            and (not p.mutation or state != CodexCompatibilityState.ONLINE_READ_VERIFIED)
+            and (p.command.value not in optional or p.command.value in verified)
+        )
+        if bounded:
+            commands |= {"content.read"}
+        return AppServerContractEvaluation(
+            state,
+            observed_version,
+            contract.contract_digest,
+            contract.evaluator_version,
+            verified,
+            commands,
+            bounded,
+            reasons,
+        )
+
+    @staticmethod
+    def resolve_allowed_commands(
+        evaluation: AppServerContractEvaluation,
+        *,
+        accepted_digests: frozenset[str],
+        minimum_codex_version: str,
+        blocked_codex_versions: frozenset[str],
+        user_scopes: frozenset[str],
+        execution_lease_active: bool,
+    ) -> CodexCommandAuthorization:
+        reasons = evaluation.degradation_reasons
+        state = evaluation.state
+        version = evaluation.observed_codex_version
+        reason: str | None = None
+        if evaluation.used_contract_digest not in accepted_digests:
+            reason = "contract.digest_untrusted"
+        elif version is None:
+            reason = None if reasons else "cli.missing"
+            state = CodexCompatibilityState.SAVED_DATA_ONLY
+        elif version in blocked_codex_versions:
+            reason = "version.blocked"
+        else:
+            try:
+                if parse_agent_release_version(version) < parse_agent_release_version(
+                    minimum_codex_version
+                ):
+                    reason = "version.below_minimum"
+            except ValueError:
+                reason = "version.invalid"
+        if reason or state == CodexCompatibilityState.SAVED_DATA_ONLY:
+            return CodexCommandAuthorization(
+                CodexCompatibilityState.SAVED_DATA_ONLY,
+                frozenset(),
+                tuple(dict.fromkeys((reason, *reasons))) if reason else reasons,
+            )
+        allowed: set[str] = set()
+        if execution_lease_active:
+            for policy in CodexProductCommandCatalog().build():
+                if not policy.mutation:
+                    scope = AuthScopeCode.CODEX_READ
+                elif state == CodexCompatibilityState.ONLINE_READ_VERIFIED:
+                    continue
+                elif policy.command == CodexProductCommandCode.APPROVAL_DECISION:
+                    scope = AuthScopeCode.CODEX_APPROVE
+                else:
+                    scope = AuthScopeCode.CODEX_OPERATE
+                    if policy.command.value in WRITE_COMMAND_TYPES and not user_scopes.issuperset(
+                        CODEX_TOOL_EXECUTION_AUTHORIZATION_REQUIREMENT.required_scopes
+                    ):
+                        continue
+                if scope.value in user_scopes:
+                    allowed.add(policy.command.value)
+            if evaluation.bounded_content_enabled and "thread.read" in allowed:
+                allowed.add("content.read")
+        return CodexCommandAuthorization(
+            state, evaluation.allowed_commands.intersection(allowed), reasons
+        )
+
+    def __init__(
+        self,
+        manifest: AppServerSchemaManifestEnvelope,
+        contract: UsedProtocolContract | None = None,
+    ) -> None:
+        self.contract = contract
         self._manifest = manifest
         self._release_version = parse_agent_release_version(manifest.header.codex_version)
         self._methods = {policy.method: policy for policy in manifest.detail.method_catalog}
@@ -138,7 +264,9 @@ class CodexCompatibilityPolicy:
         manifest = self._manifest
         if compatibility.codex_version != manifest.header.codex_version:
             try:
-                older = parse_agent_release_version(compatibility.codex_version) < self._release_version
+                older = (
+                    parse_agent_release_version(compatibility.codex_version) < self._release_version
+                )
             except ValueError:
                 older = False
             if older:

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from src.core.codex_contract.agent_content_contract import ContentDescriptor
-
 from enum import StrEnum
 from typing import Annotated, Final, Literal
 from uuid import RFC_4122, UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.core.codex_contract.agent_content_contract import ContentDescriptor
 from src.core.codex_contract.agent_history_window_contract import AgentHistoryWindowResult
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerNotificationName,
@@ -85,6 +84,11 @@ class AppServerNoticeItem(AppServerProductItemBase):
     kind: Literal["notice"] = "notice"
     label: str = Field(min_length=1, max_length=64)
     text: str = Field(max_length=APP_SERVER_PRODUCT_MAX_TEXT_CHARS)
+
+    @property
+    def item_type(self) -> str:
+        """沿用旧版 notice 的 label 传递上游条目类型。"""
+        return self.label
 
 
 class AppServerContextCompactionItem(AppServerProductItemBase):

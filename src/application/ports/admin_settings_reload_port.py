@@ -16,6 +16,7 @@ class AdminSettingsReloadCandidateSnapshot:
 
     candidate_version: str
     digest: str
+    active_version: str | None = None
 
 
 @dataclass(slots=True)
@@ -44,7 +45,12 @@ class AdminSettingsReloadPort(Protocol):
         构建当前环境的配置热更新候选。
         """
 
-    def apply_admin_settings_reload(self) -> AdminSettingsReloadResultSnapshot:
+    def apply_admin_settings_reload(
+        self,
+        *,
+        expected_digest: str,
+        expected_active_version: str | None = None,
+    ) -> AdminSettingsReloadResultSnapshot:
         """
-        执行当前环境的配置热更新。
+        校验期望候选摘要与基线版本并执行当前环境的配置热更新。
         """

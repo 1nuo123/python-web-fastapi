@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.cli.cli_logging import configure_cli_stderr_logging
 from src.infrastructure.codex_agent.app_server_approval_protocol_probe import (
     AppServerApprovalProtocolProbe,
 )
 from src.infrastructure.codex_agent.app_server_process_supervisor import CodexProcessSupport
 
+logger = logging.getLogger(__name__)
 DEFAULT_CODEX_EXECUTABLE: Final = "codex"
 
 
@@ -86,6 +88,7 @@ class CodexPhase0ProbeCli:
         return parser
 
     def execute(self, argv: Sequence[str] | None = None) -> int:
+        configure_cli_stderr_logging()
         arguments = self.build_argument_parser().parse_args(argv)
         result = CodexPhase0Probe().execute(
             CodexPhase0ProbeCommand(
@@ -93,7 +96,7 @@ class CodexPhase0ProbeCli:
                 schema_directory=arguments.schema_dir,
             )
         )
-        logger.info("Phase 0审批协议探针结果：\n{}", result)
+        logger.info("Phase 0审批协议探针结果：\n%s", result)
         return 0
 
 

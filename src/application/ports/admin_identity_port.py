@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from src.application.admin.identity.shared.admin_identity_command import (
+    AdminAuditContext,
     AdminRoleCreateCommand,
     AdminRoleDeleteCommand,
     AdminRoleScopeReplaceCommand,
@@ -180,6 +181,8 @@ class AdminIdentityPort(Protocol):
     def create_admin_scope(
         self,
         command: AdminScopeCreateCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminScopeSnapshot:
         """
         创建管理员 scope。
@@ -188,6 +191,8 @@ class AdminIdentityPort(Protocol):
     def update_admin_scope(
         self,
         command: AdminScopeUpdateCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminScopeSnapshot:
         """
         更新管理员 scope。
@@ -196,6 +201,8 @@ class AdminIdentityPort(Protocol):
     def delete_admin_scope(
         self,
         command: AdminScopeDeleteCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminIdentityDeleteResult:
         """
         删除管理员 scope。
@@ -214,6 +221,8 @@ class AdminIdentityPort(Protocol):
     def create_admin_role(
         self,
         command: AdminRoleCreateCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminRoleSnapshot:
         """
         创建管理员角色。
@@ -222,6 +231,8 @@ class AdminIdentityPort(Protocol):
     def update_admin_role(
         self,
         command: AdminRoleUpdateCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminRoleSnapshot:
         """
         更新管理员角色。
@@ -230,6 +241,8 @@ class AdminIdentityPort(Protocol):
     def replace_admin_role_scopes(
         self,
         command: AdminRoleScopeReplaceCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminRoleSnapshot:
         """
         替换管理员角色 scope。
@@ -238,6 +251,8 @@ class AdminIdentityPort(Protocol):
     def delete_admin_role(
         self,
         command: AdminRoleDeleteCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminIdentityDeleteResult:
         """
         删除管理员角色。
@@ -256,6 +271,8 @@ class AdminIdentityPort(Protocol):
     def create_admin_user(
         self,
         command: AdminUserCreateCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminUserSnapshot:
         """
         创建管理员用户。
@@ -264,6 +281,8 @@ class AdminIdentityPort(Protocol):
     def update_admin_user(
         self,
         command: AdminUserUpdateCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminUserSnapshot:
         """
         更新管理员用户。
@@ -272,6 +291,8 @@ class AdminIdentityPort(Protocol):
     def reset_admin_user_password(
         self,
         command: AdminUserPasswordResetCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminUserSnapshot:
         """
         重置管理员用户密码。
@@ -280,6 +301,8 @@ class AdminIdentityPort(Protocol):
     def replace_admin_user_roles(
         self,
         command: AdminUserRoleReplaceCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminUserSnapshot:
         """
         替换管理员用户角色。
@@ -288,12 +311,16 @@ class AdminIdentityPort(Protocol):
     def replace_admin_user_scopes(
         self,
         command: AdminUserScopeReplaceCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminUserSnapshot:
         """替换管理员用户直接 scope。"""
 
     def delete_admin_user(
         self,
         command: AdminUserDeleteCommand,
+        *,
+        audit_context: AdminAuditContext | None = None,
     ) -> AdminIdentityDeleteResult:
         """
         停用管理员用户。

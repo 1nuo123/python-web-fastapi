@@ -36,6 +36,7 @@ from src.core.stream_contract.stream_access_contract import StreamAccessTicketIs
 from src.core.stream_contract.stream_event_contract import StreamTransport
 from src.domain.codex.codex_authorization_policy import CODEX_READ_AUTHORIZATION_REQUIREMENT
 from src.domain.codex.codex_error_code import CodexErrorCode
+from src.infrastructure.codex.codex_authority_snapshot import load_connected_snapshot
 from src.infrastructure.codex.codex_browser_event_hub import CodexBrowserSubscription
 from src.infrastructure.codex.codex_control_runtime import CodexControlRuntime
 from src.infrastructure.security.browser_origin_resolver import (
@@ -439,28 +440,7 @@ class CodexRealtimeRouteCatalog:
         subscription: CodexBrowserSubscription,
         runtime: CodexControlRuntime,
     ) -> None:
-        hosts, workspaces = await asyncio.to_thread(
-            runtime.load_authority_snapshot,
-            subscription.subject_id,
-        )
-        active = await runtime.active_host.reconcile(subscription.subject_id)
-        present = await runtime.presence_adapter.list_present(
-            [UUID(str(host["host_id"])) for host in hosts if isinstance(host, dict)]
-        )
-        for host in hosts:
-            if isinstance(host, dict):
-                host["connected"] = (
-                    UUID(str(host["host_id"])) in present and host.get("revoked_at") is None
-                )
-            if (
-                isinstance(host, dict)
-                and host.get("status") == "online"
-                and (
-                    str(active.active_host_id) != host.get("host_id")
-                    or UUID(str(host["host_id"])) not in present
-                )
-            ):
-                host["status"] = "offline"
+        hosts, workspaces = await load_connected_snapshot(runtime, subscription.subject_id)
         await session.send_event(
             subscription.build_local_event(
                 event_type=CodexRealtimeEventType.HOST_SNAPSHOT,

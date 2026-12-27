@@ -10,12 +10,10 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from src.api.testing.test_app_factory import TestAppFactory
-from src.core.codex_contract.agent_protocol_contract import CodexAgentHello, CodexAgentHelloAck
 from src.core.codex_contract.app_server_schema_manifest_contract import (
     AppServerCapabilityCode,
     AppServerCapabilityDetail,
 )
-from src.core.codex_contract.connection_session_contract import CodexConnectionFrame
 from src.core.codex_contract.host_contract import (
     CodexHostCapabilities,
     CodexHostCompatibilityState,
@@ -35,8 +33,6 @@ from src.infrastructure.persistence.orm_model.codex_workspace_orm_model import (
     CodexWorkspaceOrmModel,
 )
 from test.fixtures.codex_device_authorization_test_support import (
-    FROZEN_APP_SERVER_SCHEMA_DIGEST,
-    FROZEN_CODEX_VERSION,
     CodexDeviceAuthorizationTestSupport,
 )
 
@@ -61,33 +57,13 @@ def test_connect_when_device_valid_should_accept_hello_and_return_epoch() -> Non
             device,
         )
 
-        hello = CodexAgentHello(
-            host_id=device.host_id,
-            agent_version="1.0.0",
-            codex_version=FROZEN_CODEX_VERSION,
-            agent_protocol_version="1.0",
-            app_server_schema_digest=FROZEN_APP_SERVER_SCHEMA_DIGEST,
-            capabilities={"thread": ["list", "start"]},
-        )
-        frame = CodexConnectionFrame(
-            message_id="hello-1",
-            message_type="hello",
-            payload=hello.model_dump(mode="json"),
-        )
         with client.websocket_connect(
             f"/internal/codex-agents/connect?ticket={ticket.ticket}",
         ) as websocket:
-            websocket.send_text(frame.model_dump_json())
-            response = CodexConnectionFrame.model_validate_json(websocket.receive_text())
-            ack = CodexAgentHelloAck.model_validate(response.payload)
-            websocket.close()
-            with pytest.raises(WebSocketDisconnect) as closed:
-                websocket.receive_text()
+            connection = CodexDeviceAuthorizationTestSupport.connect_v2(websocket, device)
+            CodexDeviceAuthorizationTestSupport.close_websocket(websocket)
 
-        assert response.message_type == "hello_ack"
-        assert ack.host_id == device.host_id
-        assert ack.connection_epoch == 1
-        assert closed.value.code == 1000
+        assert connection.connection_epoch == 1
 
 
 def test_create_thread_when_agent_offline_should_queue_one_stable_command_for_retries() -> None:

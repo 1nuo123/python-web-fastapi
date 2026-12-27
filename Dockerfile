@@ -29,6 +29,9 @@ RUN uv sync --frozen --no-dev
 
 FROM base AS runtime
 
+ENV XDG_DATA_HOME=/home/app/.local/share
+RUN install -d -o app -g app -m 0700 /home/app/.local/share/python-web-fastapi/agent-releases
+
 COPY --chown=app:app --from=builder /app/.venv /app/.venv
 COPY --chown=app:app pyproject.toml uv.lock ./
 COPY --chown=app:app funboost_config.py nb_log_config.py ./

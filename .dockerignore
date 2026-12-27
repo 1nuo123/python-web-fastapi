@@ -47,9 +47,15 @@ pip-wheel-metadata
 
 # Tests, documentation, and development-only files
 test
+test/
 test-results
 docs
+docs/evidence
+docs/evidence/
 scripts
+scripts/
+artifacts
+artifacts/
 noxfile.py
 coverage.xml
 coverage.json

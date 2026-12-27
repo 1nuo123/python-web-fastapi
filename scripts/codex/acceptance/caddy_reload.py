@@ -2,18 +2,13 @@
 
 import asyncio
 import json
-import socket
 import subprocess
 
 import httpx
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-
-def free_port():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
+from scripts.codex.acceptance._support import allocate_free_loopback_port
 
 
 async def run_caddy_reload(*, binary, directory, report):
@@ -21,7 +16,7 @@ async def run_caddy_reload(*, binary, directory, report):
         async for message in connection:
             await connection.send(message)
 
-    admin_port, proxy_port = free_port(), free_port()
+    admin_port, proxy_port = allocate_free_loopback_port(), allocate_free_loopback_port()
     async with serve(echo, "127.0.0.1", 0) as upstream:
         upstream_port = upstream.sockets[0].getsockname()[1]
         proxy = {

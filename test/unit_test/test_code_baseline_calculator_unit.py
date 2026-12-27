@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from src.infrastructure.evidence import code_baseline_calculator
-from src.infrastructure.evidence.code_baseline_calculator import CodeBaselineCalculator
+from scripts.evidence import code_baseline_calculator
+from scripts.evidence.code_baseline_calculator import CodeBaselineCalculator
 
 
 class TestCodeBaselineCalculatorUnit:

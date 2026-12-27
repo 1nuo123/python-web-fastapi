@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from http import HTTPStatus
 from uuid import UUID
+
 from src.application.ports.codex_control_port import CodexControlPort
 from src.core.codex_contract.thread_contract import CodexThreadIndexSnapshot
 from src.core.exception_contract.http_fault_contract import HttpFaultException

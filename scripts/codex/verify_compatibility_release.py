@@ -10,42 +10,42 @@ from pathlib import Path
 from src.infrastructure.codex_agent.app_server_manifest_registry import AppServerManifestRegistry
 
 
-def implementation_digest() -> str:
-    """Bind evidence to the actual runtime/adapter implementation, not just a version label."""
+def implementation_digest(protocol_root: Path | None = None) -> str:
+    """协议证据只绑定实际契约及适配实现。"""
     root = Path(__file__).resolve().parents[2]
-    paths = set((root / "src/infrastructure/codex_agent").glob("*.py"))
-    for folder in (
-        "src/core/codex_contract",
-        "src/domain/codex",
-        "src/infrastructure/codex",
-        "src/application/codex",
-        "scripts/codex/acceptance",
-    ):
-        paths.update((root / folder).rglob("*.py"))
-    paths.add(Path(__file__).resolve())
-    paths.add(root / "src/api/endpoint_codex_agent/route_codex_agent_connect.py")
+    paths = [
+        root / name
+        for name in (
+            "protocol/codex_app_server/used_protocol_contract.json",
+            "src/core/codex_contract/app_server_used_contract.py",
+            "src/core/codex_contract/app_server_schema_manifest_contract.py",
+            "src/infrastructure/codex_agent/app_server_contract_evaluator.py",
+            "src/infrastructure/codex_agent/app_server_protocol_adapter.py",
+            "src/infrastructure/codex_agent/app_server_approval_protocol_probe.py",
+        )
+    ]
+    if protocol_root is not None:
+        paths[0] = protocol_root / "used_protocol_contract.json"
     digest = hashlib.sha256()
-    for path in sorted(paths):
-        digest.update(path.relative_to(root).as_posix().encode())
+    for path in paths:
+        name = (
+            "protocol/codex_app_server/used_protocol_contract.json"
+            if path.name == "used_protocol_contract.json"
+            else path.relative_to(root).as_posix()
+        )
+        digest.update(name.encode())
         digest.update(b"\0")
         digest.update(path.read_text(encoding="utf-8").replace("\r\n", "\n").encode())
         digest.update(b"\0")
     return digest.hexdigest()
 
 
-def binary_evidence(binary: str) -> dict:
+def binary_evidence(binary: str) -> dict[str, object]:
     """Record the resolved launcher and native artifact, without reading host credentials."""
     from src.infrastructure.codex_agent.app_server_process_supervisor import CodexProcessSupport
 
     command = CodexProcessSupport.resolve_command(binary)
-    paths = {Path(part).resolve() for part in command if Path(part).is_file()}
-    for path in tuple(paths):
-        if path.name == "codex.js":
-            paths.update(path.parents[2].glob("codex-*/vendor/*/bin/codex.exe"))
-            paths.update(
-                (path.parents[1] / "node_modules/@openai").glob("codex-*/vendor/*/bin/codex.exe")
-            )
-            paths.update((path.parents[1] / "vendor").glob("*/bin/codex.exe"))
+    paths = CodexProcessSupport.command_files(command)
     return {
         "requested": binary,
         "resolved_command": list(command),
@@ -56,7 +56,7 @@ def binary_evidence(binary: str) -> dict:
     }
 
 
-ACCEPTANCE_SCENARIO_VERSION = "codex-compatibility-2"
+ACCEPTANCE_SCENARIO_VERSION = "codex-compatibility-3"
 
 
 def main() -> None:
@@ -82,7 +82,7 @@ def main() -> None:
         "real product bounded history cache miss, continuation and UTF-8 content",
         "thread/items/list turn scope, independent cursors, asc/desc and empty boundary",
     }
-    current_implementation_digest = implementation_digest()
+    current_implementation_digest = implementation_digest(arguments.protocol_root)
     manifest = AppServerManifestRegistry(arguments.protocol_root).recommended_manifest()
     version = manifest.header.codex_version
     report = json.loads(
@@ -143,8 +143,7 @@ def main() -> None:
             and approval_report.get("cleanup", {}).get("process_stopped") is True
             and approval_report.get("model")
             and approval_report.get("cli_version") == version
-            and approval_report.get("schema_digest")
-            == manifest.detail.json_schema_bundle_sha256
+            and approval_report.get("schema_digest") == manifest.detail.json_schema_bundle_sha256
             and approval_report.get("implementation_digest") == current_implementation_digest
             and expected.issubset(passed)
         ):

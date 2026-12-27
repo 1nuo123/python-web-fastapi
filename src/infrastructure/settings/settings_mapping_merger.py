@@ -4,10 +4,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Final, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from src.infrastructure.settings.raw_application_settings import (
+    SettingsPrimitive,
+    SettingsTreeMapping,
+    SettingsTreeValue,
+)
 
 SETTINGS_MERGE_SCHEMA_VERSION: Final = "1.0"
 SETTINGS_MERGE_HEADER_KIND: Final = "settings_merge"
@@ -15,12 +21,12 @@ RECURSIVE_MAPPING_MERGE_KIND: Final = "recursive_mapping_merge"
 DEFAULT_SETTINGS_MERGE_NAME = "application_settings_merge"
 DISCRIMINATOR_FIELD_NAME = "kind"
 
-SettingsScalar: TypeAlias = str | int | float | bool | None
+SettingsScalar: TypeAlias = SettingsPrimitive
 SettingsMappingValue: TypeAlias = (
     SettingsScalar | list["SettingsMappingValue"] | dict[str, "SettingsMappingValue"]
 )
 SettingsMapping: TypeAlias = dict[str, SettingsMappingValue]
-SettingsMappingInput: TypeAlias = Mapping[str, SettingsMappingValue]
+SettingsMappingInput: TypeAlias = SettingsTreeMapping
 
 
 class SettingsMergeHeader(BaseModel):
@@ -105,10 +111,12 @@ class SettingsMappingMerger:
         :rtype: SettingsMapping
         """
 
-        merged: SettingsMapping = dict(base_value)
+        merged: SettingsMapping = {
+            key: self._normalize_value(item) for key, item in base_value.items()
+        }
         for key, override_item in override_value.items():
             base_item = merged.get(key)
-            if isinstance(base_item, dict) and isinstance(override_item, dict):
+            if isinstance(base_item, Mapping) and isinstance(override_item, Mapping):
                 base_kind = base_item.get(DISCRIMINATOR_FIELD_NAME)
                 override_kind = override_item.get(DISCRIMINATOR_FIELD_NAME)
                 if (
@@ -117,9 +125,19 @@ class SettingsMappingMerger:
                     and base_kind != override_kind
                 ):
                     # 联合类型明细切换 kind 时整段替换，避免残留上一个后端的字段。
-                    merged[key] = dict(override_item)
+                    merged[key] = self._normalize_mapping(override_item)
                     continue
                 merged[key] = self.merge(base_item, override_item)
                 continue
-            merged[key] = override_item
+            merged[key] = self._normalize_value(override_item)
         return merged
+
+    def _normalize_mapping(self, mapping_value: SettingsTreeMapping) -> SettingsMapping:
+        return {key: self._normalize_value(item) for key, item in mapping_value.items()}
+
+    def _normalize_value(self, value: SettingsTreeValue) -> SettingsMappingValue:
+        if isinstance(value, Mapping):
+            return self._normalize_mapping(value)
+        if isinstance(value, Sequence) and not isinstance(value, str):
+            return [self._normalize_value(item) for item in value]
+        return value
